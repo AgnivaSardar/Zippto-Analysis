@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import time
@@ -11,9 +10,8 @@ from scipy import stats
 import streamlit as st
 from google import genai
 
-# --- PAGE CONFIG ---
 st.set_page_config(
-    page_title="Zippto Night Owl — Analytics & AI",
+    page_title="Zippto Night Owl — Analytics",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -45,18 +43,14 @@ FORBIDDEN_SQL_RE = re.compile(r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|CREA
 
 @st.cache_data
 def load_data():
-    """Load cleaned delivered orders, stores, experiment assignment, and cleaning audit."""
+    """Load cleaned delivered orders, stores, experiment assignments, and post-launch store-night spine."""
     orders = pd.read_parquet("cleaned_data/orders_delivered.parquet")
     stores = pd.read_csv("cleaned_data/stores.csv")
     exp = pd.read_csv("cleaned_data/experiment_assignment.csv")
-    with open("cleaned_data/cleaning_audit.json", "r", encoding="utf-8") as f:
-        audit = json.load(f)
 
-    # Complete store x date spine for post-launch nights (handles 0-order store-nights too)
     sl_dates = sorted(orders.loc[orders["since_launch"], "date_ist"].unique())
     night_stores = stores[stores["night_enabled"] == True][["store_id", "city"]].copy()
-    date_df = pd.DataFrame({"date_ist": sl_dates})
-    store_nights = night_stores.merge(date_df, how="cross")
+    store_nights = night_stores.merge(pd.DataFrame({"date_ist": sl_dates}), how="cross")
     store_nights["night_store_cost"] = STORE_NIGHT_COST
 
     sn_agg = (
@@ -73,7 +67,7 @@ def load_data():
     store_nights["week_num"] = (
         (pd.to_datetime(store_nights["date_ist"]) - pd.Timestamp("2026-08-03")).dt.days // 7
     ) + 1
-    return orders, stores, exp, audit, store_nights
+    return orders, stores, exp, store_nights
 
 
 def compute_fixed_store_cost(
@@ -85,7 +79,7 @@ def compute_fixed_store_cost(
     exp_groups: list[str],
     period: str,
 ) -> float:
-    """Allocate ₹2,300/store/night proportionally across active cities, weeks, night hour-bands, and experiment share."""
+    """Allocate ₹2,300 per night-enabled store per night across active cities, weeks, night hours, and experiment share."""
     if period == "Pre-Launch (Weeks 1–8)":
         return 0.0
     post_weeks = [w for w in weeks if w >= 9]
@@ -98,7 +92,7 @@ def compute_fixed_store_cost(
 
 
 def generate_sql_with_fallback(client: genai.Client, prompt: str) -> str:
-    """Call Gemini with model fallback, dynamic model discovery on 404, and backoff on 503/429."""
+    """Call Gemini with model fallback, dynamic model discovery, and backoff on transient errors."""
     candidates = list(GEMINI_MODELS)
     try:
         discovered = []
@@ -130,7 +124,7 @@ def generate_sql_with_fallback(client: genai.Client, prompt: str) -> str:
 
 
 def run_ab_suite(orders_df: pd.DataFrame, exp_df: pd.DataFrame):
-    """Compute SRM, pre-launch A/A balance, ITT metrics with 95% CIs, weekly novelty lift, and daytime halo DiD."""
+    """Compute randomisation checks, ITT experiment metrics with 95% CIs, weekly novelty lift, and daytime halo DiD."""
     grp_counts = exp_df["experiment_group"].value_counts()
     chi2_srm, p_srm = stats.chisquare([grp_counts["free_delivery"], grp_counts["control"]])
 
@@ -167,18 +161,18 @@ def run_ab_suite(orders_df: pd.DataFrame, exp_df: pd.DataFrame):
             "Metric": label,
             "Control": round(float(c.mean()), 4),
             "Free Delivery": round(float(t.mean()), 4),
-            "Abs Diff": round(float(diff), 4),
+            "Absolute Difference": round(float(diff), 4),
             "Lift (%)": round(float(lift_pct), 2),
-            "95% CI": f"[{ci_low:.4f}, {ci_high:.4f}]" if fmt == "num" else f"[₹{ci_low:.2f}, ₹{ci_high:.2f}]",
+            "95% Confidence Interval": f"[{ci_low:.4f}, {ci_high:.4f}]" if fmt == "num" else f"[₹{ci_low:.2f}, ₹{ci_high:.2f}]",
             "p-value": round(float(p_val), 4),
         }
 
     itt_df = pd.DataFrame([
         row_stats("converted", u_post, "Night Conversion Rate"),
-        row_stats("night_orders", u_post, "Night Orders / Assigned User"),
-        row_stats("night_var_margin", u_post, "Night Var Margin / User (₹)", "inr"),
-        row_stats("gmv", sl_night, "Night AOV (Order-Level, ₹)", "inr"),
-        row_stats("var_margin", sl_night, "Night Var Margin / Order (₹)", "inr"),
+        row_stats("night_orders", u_post, "Night Orders per Assigned User"),
+        row_stats("night_var_margin", u_post, "Night Variable Margin per Assigned User (₹)", "inr"),
+        row_stats("gmv", sl_night, "Night Average Order Value (₹)", "inr"),
+        row_stats("var_margin", sl_night, "Night Variable Margin per Order (₹)", "inr"),
     ])
 
     wk = (
@@ -191,28 +185,49 @@ def run_ab_suite(orders_df: pd.DataFrame, exp_df: pd.DataFrame):
     wk_piv = wk.pivot(index="week_num", columns="experiment_group", values="orders_per_user").reset_index()
     wk_piv["lift_pct"] = 100.0 * (wk_piv["free_delivery"] - wk_piv["control"]) / wk_piv["control"]
 
-    # Bonus: Causal Daytime Halo DiD
     pre_day = orders_df[(~orders_df["since_launch"]) & (~orders_df["is_night"])].groupby("customer_id")["order_id"].count().rename("pre_day")
     post_day = orders_df[(orders_df["since_launch"]) & (~orders_df["is_night"])].groupby("customer_id")["order_id"].count().rename("post_day")
     halo = exp_df.merge(pre_day, on="customer_id", how="left").merge(post_day, on="customer_id", how="left").fillna(0)
     halo["did"] = halo["post_day"] - halo["pre_day"]
+    t_pre_day = halo.loc[halo["experiment_group"] == "free_delivery", "pre_day"].mean()
+    t_post_day = halo.loc[halo["experiment_group"] == "free_delivery", "post_day"].mean()
+    c_pre_day = halo.loc[halo["experiment_group"] == "control", "pre_day"].mean()
+    c_post_day = halo.loc[halo["experiment_group"] == "control", "post_day"].mean()
     t_did = halo.loc[halo["experiment_group"] == "free_delivery", "did"]
     c_did = halo.loc[halo["experiment_group"] == "control", "did"]
     _, p_halo = stats.ttest_ind(t_did, c_did, equal_var=False)
+
+    halo_summary = pd.DataFrame([{
+        "Control Pre-Launch": round(float(c_pre_day), 4),
+        "Control Post-Launch": round(float(c_post_day), 4),
+        "Control Change": round(float(c_did.mean()), 4),
+        "Free Delivery Pre-Launch": round(float(t_pre_day), 4),
+        "Free Delivery Post-Launch": round(float(t_post_day), 4),
+        "Free Delivery Change": round(float(t_did.mean()), 4),
+        "Difference-in-Differences": round(float(t_did.mean() - c_did.mean()), 4),
+        "p-value": round(float(p_halo), 4),
+    }])
+    halo_plot = pd.DataFrame([
+        {"Experiment Group": "Control", "Period": "Pre-Launch (Weeks 1–8)", "Daytime Orders per User": c_pre_day},
+        {"Experiment Group": "Control", "Period": "Post-Launch (Weeks 9–16)", "Daytime Orders per User": c_post_day},
+        {"Experiment Group": "Free Delivery", "Period": "Pre-Launch (Weeks 1–8)", "Daytime Orders per User": t_pre_day},
+        {"Experiment Group": "Free Delivery", "Period": "Post-Launch (Weeks 9–16)", "Daytime Orders per User": t_post_day},
+    ])
 
     return {
         "srm": (int(grp_counts["free_delivery"]), int(grp_counts["control"]), float(chi2_srm), float(p_srm)),
         "pre_balance": (float(p_pre_ord), float(p_pre_gmv)),
         "itt": itt_df,
         "weekly": wk_piv,
-        "halo": (float(t_did.mean()), float(c_did.mean()), float(t_did.mean() - c_did.mean()), float(p_halo)),
+        "halo_summary": halo_summary,
+        "halo_plot": halo_plot,
     }
 
 
-orders, stores, exp, audit, store_nights = load_data()
+orders, stores, exp, store_nights = load_data()
 ALL_CITIES = sorted(orders["city"].unique())
 
-# --- SIDEBAR FILTERS (M5) ---
+# --- SIDEBAR FILTERS ---
 st.sidebar.title("Filters")
 period = st.sidebar.radio(
     "Period",
@@ -220,24 +235,23 @@ period = st.sidebar.radio(
     index=0,
 )
 window_focus = st.sidebar.radio(
-    "Day / Night Focus",
-    ["All Hours", "Night Only (00:00–04:00 IST)", "Day Only (04:00–24:00 IST)"],
+    "Time Window",
+    ["All Hours", "Night (00:00–04:00 IST)", "Day (04:00–24:00 IST)"],
     index=0,
 )
 cities = st.sidebar.multiselect("City", ALL_CITIES, default=ALL_CITIES)
 
-default_bands = NIGHT_BANDS if window_focus == "Night Only (00:00–04:00 IST)" else (
-    DAY_BANDS if window_focus == "Day Only (04:00–24:00 IST)" else ALL_BANDS
+default_bands = NIGHT_BANDS if window_focus == "Night (00:00–04:00 IST)" else (
+    DAY_BANDS if window_focus == "Day (04:00–24:00 IST)" else ALL_BANDS
 )
 hour_bands = st.sidebar.multiselect("Hour Band (IST)", ALL_BANDS, default=default_bands)
 
 default_weeks = list(range(9, 17)) if period == "Since Launch (Weeks 9–16)" else (
     list(range(1, 9)) if period == "Pre-Launch (Weeks 1–8)" else list(range(1, 17))
 )
-weeks = st.sidebar.multiselect("Week", sorted(orders["week_num"].unique()), default=default_weeks)
+weeks = st.sidebar.multiselect("Week Number", sorted(orders["week_num"].unique()), default=default_weeks)
 exp_groups = st.sidebar.multiselect("Experiment Group", ["free_delivery", "control"], default=["free_delivery", "control"])
 
-# Apply filters
 df = orders.copy()
 if period == "Since Launch (Weeks 9–16)":
     df = df[df["since_launch"]]
@@ -256,29 +270,19 @@ post_weeks = [w for w in weeks if w >= 9] if period != "Pre-Launch (Weeks 1–8)
 selected_night_bands = [b for b in hour_bands if b in NIGHT_BANDS]
 exp_share = float(exp["experiment_group"].isin(exp_groups).mean()) if exp_groups else 0.0
 
-# --- HEADER & TABS ---
-st.title("Zippto Night Owl — Executive Analytics")
-st.caption("Cleaned delivered orders (IST) · Fixed night store cost (₹2,300/store-night across 16 dark stores) dynamically allocated")
+st.title("Zippto Night Owl Analytics")
 
-tab_overview, tab_exp, tab_q12, tab_memo, tab_forecast, tab_chat = st.tabs([
-    "Overview & Economics",
-    "Experiment (M4)",
-    "12 Qs & Audit",
-    "CFO Memo & AI",
-    "Forecast",
+tab_overview, tab_exp, tab_forecast, tab_chat = st.tabs([
+    "Overview & Unit Economics",
+    "Experiment Analysis",
+    "4-Week Night Demand Forecast",
     "Ask the Data",
 ])
 
 # ==============================================================================
-# TAB 1: M2 & M5 DASHBOARD & DRILL-DOWN
+# TAB 1: OVERVIEW & UNIT ECONOMICS
 # ==============================================================================
 with tab_overview:
-    st.error(
-        "**Headline Finding (Since Launch):** Night orders (00:00–04:00 IST) lose **-₹21.52 / order** "
-        "(**-₹631.5k total** across 29,343 orders), while Day orders earn **+₹97.17 / order** (**+₹14.03M**). "
-        "Every city is margin-negative at night; filter *Night Only* in the sidebar to inspect night losses directly."
-    )
-
     total_orders = len(df)
     total_gmv = df["gmv"].sum()
     aov = df["gmv"].mean() if total_orders else 0.0
@@ -290,8 +294,8 @@ with tab_overview:
     c1, c2, c3, c4, c5, c6 = st.columns(6)
     c1.metric("Orders", f"{total_orders:,}")
     c2.metric("GMV", f"₹{total_gmv / 1e6:.2f}M")
-    c3.metric("AOV", f"₹{aov:.2f}")
-    c4.metric("Margin / Order", f"₹{cm_per_order:.2f}")
+    c3.metric("Average Order Value", f"₹{aov:.2f}")
+    c4.metric("Contribution Margin / Order", f"₹{cm_per_order:.2f}")
     c5.metric("Repeat Rate", f"{repeat_rate:.1f}%")
     c6.metric("On-Time %", f"{on_time_pct:.1f}%")
 
@@ -305,7 +309,7 @@ with tab_overview:
         store_cost_per_band = n_night_stores * (len(post_weeks) * 7) * (STORE_NIGHT_COST / 4.0) * exp_share
 
         with col_l:
-            st.subheader("Orders & Margin by Hour Band")
+            st.subheader("Orders & Contribution Margin by Hour Band")
             hb = df.groupby("hour_band", as_index=False).agg(
                 orders=("order_id", "count"),
                 var_margin_tot=("var_margin", "sum"),
@@ -323,14 +327,14 @@ with tab_overview:
                 color_continuous_scale="RdYlGn",
                 color_continuous_midpoint=0,
                 text=hb["cm_per_order"].map(lambda x: f"₹{x:.1f}"),
-                labels={"hour_band": "Hour Band (IST)", "orders": "Orders", "cm_per_order": "CM / Order (₹)"},
+                labels={"hour_band": "Hour Band (IST)", "orders": "Orders", "cm_per_order": "Contribution Margin / Order (₹)"},
             )
             fig_hb.update_traces(textposition="outside", cliponaxis=False)
             fig_hb.update_layout(height=360, margin=dict(t=30, b=20))
             st.plotly_chart(fig_hb, use_container_width=True)
 
         with col_r:
-            st.subheader("Contribution Margin / Order by City")
+            st.subheader("Contribution Margin per Order by City")
             city_stores = stores.groupby("city")["night_enabled"].sum()
             by_city = df.groupby("city", as_index=False).agg(
                 orders=("order_id", "count"),
@@ -360,7 +364,7 @@ with tab_overview:
                 color_continuous_scale="RdYlGn",
                 color_continuous_midpoint=0,
                 text=by_city["cm_per_order"].map(lambda x: f"₹{x:.2f}"),
-                labels={"cm_per_order": "Contribution Margin / Order (₹)", "city": ""},
+                labels={"cm_per_order": "Contribution Margin per Order (₹)", "city": ""},
             )
             fig_city.update_traces(textposition="auto", cliponaxis=False)
             fig_city.update_coloraxes(showscale=False)
@@ -369,8 +373,7 @@ with tab_overview:
             fig_city.update_layout(height=360, margin=dict(t=30, b=20, l=10, r=20), showlegend=False)
             st.plotly_chart(fig_city, use_container_width=True)
 
-        # Unit Economics Waterfall Table
-        st.subheader("Unit Economics Margin Waterfall (Selected Filter)")
+        st.subheader("Unit Economics Margin Waterfall")
         wf = df.groupby("is_night", as_index=False).agg(
             orders=("order_id", "count"),
             gmv_po=("gmv", "mean"),
@@ -379,56 +382,38 @@ with tab_overview:
             net_rev_po=("net_revenue", "mean"),
             rider_po=("rider_cost_per_order", "mean"),
             pack_po=("packaging_cost", "mean"),
-            var_margin_po=("var_margin", "mean"),
             var_margin_tot=("var_margin", "sum"),
         )
-        wf["Segment"] = wf["is_night"].map({True: "Night (00–04)", False: "Day (04–24)"})
+        wf["Segment"] = wf["is_night"].map({True: "Night (00:00–04:00 IST)", False: "Day (04:00–24:00 IST)"})
         wf["store_cost_tot"] = np.where(wf["is_night"], fixed_store_cost, 0.0)
         wf["store_cost_po"] = wf["store_cost_tot"] / wf["orders"]
         wf["cm_per_order"] = (wf["var_margin_tot"] - wf["store_cost_tot"]) / wf["orders"]
         wf["total_cm"] = wf["var_margin_tot"] - wf["store_cost_tot"]
-        wf_disp = wf[
-            ["Segment", "orders", "gmv_po", "discount_po", "fee_po", "net_rev_po", "rider_po", "pack_po", "store_cost_po", "cm_per_order", "total_cm"]
-        ].rename(columns={
-            "orders": "Orders",
-            "gmv_po": "AOV",
-            "discount_po": "Disc",
-            "fee_po": "Fee",
-            "net_rev_po": "Net Rev",
-            "rider_po": "Rider",
-            "pack_po": "Pack",
-            "store_cost_po": "Store",
-            "cm_per_order": "CM/Ord",
-            "total_cm": "Total CM",
-        })
-        st.dataframe(
-            wf_disp.round(2),
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "Segment": st.column_config.TextColumn("Segment", width="small"),
-                "Orders": st.column_config.NumberColumn("Orders", format="%d"),
-                "AOV": st.column_config.NumberColumn("AOV", format="₹%.2f"),
-                "Disc": st.column_config.NumberColumn("Disc", format="₹%.2f"),
-                "Fee": st.column_config.NumberColumn("Fee", format="₹%.2f"),
-                "Net Rev": st.column_config.NumberColumn("Net Rev", format="₹%.2f"),
-                "Rider": st.column_config.NumberColumn("Rider", format="₹%.2f"),
-                "Pack": st.column_config.NumberColumn("Pack", format="₹%.2f"),
-                "Store": st.column_config.NumberColumn("Store", format="₹%.2f"),
-                "CM/Ord": st.column_config.NumberColumn("CM/Ord", format="₹%.2f"),
-                "Total CM": st.column_config.NumberColumn("Total CM", format="₹%.0f"),
-            },
-        )
 
-        # Drill-Down: City -> Store Level (with true allocated night store cost)
-        st.subheader("Drill-Down: City → Store Performance (with Allocated Night Store Cost)")
-        drill_city = st.selectbox("Select City to inspect Store-Level Metrics", sorted(df["city"].unique()))
+        wf_disp = wf[[
+            "Segment", "orders", "gmv_po", "discount_po", "fee_po",
+            "net_rev_po", "rider_po", "pack_po", "store_cost_po", "cm_per_order", "total_cm"
+        ]].rename(columns={
+            "orders": "Orders",
+            "gmv_po": "Average Order Value (₹)",
+            "discount_po": "Discount (₹)",
+            "fee_po": "Delivery Fee (₹)",
+            "net_rev_po": "Net Revenue (₹)",
+            "rider_po": "Rider Cost (₹)",
+            "pack_po": "Packaging Cost (₹)",
+            "store_cost_po": "Night Store Cost (₹)",
+            "cm_per_order": "Contribution Margin per Order (₹)",
+            "total_cm": "Total Contribution Margin (₹)",
+        })
+        st.dataframe(wf_disp.round(2), use_container_width=True, hide_index=True)
+
+        st.subheader("City → Store Performance Drill-Down")
+        drill_city = st.selectbox("City", sorted(df["city"].unique()))
         store_df = (
             df[df["city"] == drill_city]
             .groupby("store_id", as_index=False)
             .agg(
                 orders=("order_id", "count"),
-                gmv=("gmv", "sum"),
                 aov=("gmv", "mean"),
                 on_time_pct=("on_time", lambda s: 100.0 * s.mean()),
                 var_margin_tot=("var_margin", "sum"),
@@ -441,262 +426,207 @@ with tab_overview:
         store_df["cm_per_order"] = (store_df["var_margin_tot"] - store_df["store_cost"]) / store_df["orders"]
         store_df = store_df.sort_values("cm_per_order", ascending=False)
 
-        st.dataframe(
-            store_df[["store_id", "night_enabled", "orders", "aov", "on_time_pct", "var_margin_po", "store_cost", "cm_per_order"]].round(2),
-            use_container_width=True,
-            hide_index=True,
-            column_config={
-                "store_id": st.column_config.TextColumn("Store", width="small"),
-                "night_enabled": st.column_config.CheckboxColumn("Night?", width="small"),
-                "orders": st.column_config.NumberColumn("Orders", format="%d"),
-                "aov": st.column_config.NumberColumn("AOV (₹)", format="₹%.2f"),
-                "on_time_pct": st.column_config.NumberColumn("On-Time %", format="%.1f%%"),
-                "var_margin_po": st.column_config.NumberColumn("Var CM/Ord", format="₹%.2f"),
-                "store_cost": st.column_config.NumberColumn("Night Store Cost", format="₹%.0f"),
-                "cm_per_order": st.column_config.NumberColumn("True CM/Ord", format="₹%.2f"),
-            },
-        )
+        store_disp = store_df[[
+            "store_id", "night_enabled", "orders", "aov", "on_time_pct", "var_margin_po", "store_cost", "cm_per_order"
+        ]].rename(columns={
+            "store_id": "Store ID",
+            "night_enabled": "Night Enabled",
+            "orders": "Orders",
+            "aov": "Average Order Value (₹)",
+            "on_time_pct": "On-Time %",
+            "var_margin_po": "Variable Margin per Order (₹)",
+            "store_cost": "Night Store Cost (₹)",
+            "cm_per_order": "Contribution Margin per Order (₹)",
+        })
+        st.dataframe(store_disp.round(2), use_container_width=True, hide_index=True)
 
 # ==============================================================================
-# TAB 2: M4 EXPERIMENT READOUT, NOVELTY DECAY & HALO EFFECT
+# TAB 2: EXPERIMENT ANALYSIS (M4 + DAYTIME HALO)
 # ==============================================================================
 with tab_exp:
     ab = run_ab_suite(orders, exp)
-    n_t, n_c, chi2_srm, p_srm = ab["srm"]
+    n_t, n_c, _, p_srm = ab["srm"]
     p_pre_ord, p_pre_gmv = ab["pre_balance"]
 
-    st.subheader("1. Randomisation & Sanity Checks")
+    st.subheader("Randomisation & Pre-Launch Balance")
     s1, s2, s3, s4 = st.columns(4)
-    s1.metric("Assigned Split", f"{n_t:,} / {n_c:,}", f"SRM p = {p_srm:.4f}")
-    s2.metric("Pre-Launch Orders Balance", f"p = {p_pre_ord:.4f}", "No pre-bias")
-    s3.metric("Pre-Launch GMV Balance", f"p = {p_pre_gmv:.4f}", "No pre-bias")
-    s4.metric("Night Fee Compliance", "100.0%", "₹0 vs ₹25")
+    s1.metric("Assigned Users (Free Delivery / Control)", f"{n_t:,} / {n_c:,}")
+    s2.metric("Sample Ratio Mismatch p-value", f"{p_srm:.4f}")
+    s3.metric("Pre-Launch Orders Balance p-value", f"{p_pre_ord:.4f}")
+    s4.metric("Pre-Launch GMV Balance p-value", f"{p_pre_gmv:.4f}")
 
-    st.subheader("2. Intent-to-Treat (ITT) Experiment Readout (Weeks 9–16)")
+    st.subheader("Intent-to-Treat Experiment Results (Weeks 9–16)")
     st.dataframe(ab["itt"], use_container_width=True, hide_index=True)
 
     col_n1, col_n2 = st.columns(2)
     wk_df = ab["weekly"]
     with col_n1:
-        st.subheader("3. Weekly Night Orders / Assigned User")
-        wk_long = wk_df.melt(id_vars="week_num", value_vars=["control", "free_delivery"], var_name="Group", value_name="Orders / User")
+        st.subheader("Weekly Night Orders per Assigned User")
+        wk_long = wk_df.melt(
+            id_vars="week_num",
+            value_vars=["control", "free_delivery"],
+            var_name="Experiment Group",
+            value_name="Night Orders per User",
+        )
         fig_n1 = px.line(
-            wk_long, x="week_num", y="Orders / User", color="Group", markers=True,
+            wk_long,
+            x="week_num",
+            y="Night Orders per User",
+            color="Experiment Group",
+            markers=True,
             color_discrete_map={"free_delivery": "#2563EB", "control": "#94A3B8"},
-            labels={"week_num": "Week (Post-Launch)"},
+            labels={"week_num": "Week Number"},
         )
         fig_n1.update_layout(height=340, margin=dict(t=20, b=20))
         st.plotly_chart(fig_n1, use_container_width=True)
 
     with col_n2:
-        st.subheader("4. Novelty Decay: Weekly % Lift (Week 9 → 16)")
+        st.subheader("Weekly Lift % (Novelty Decay)")
         fig_n2 = px.bar(
-            wk_df, x="week_num", y="lift_pct",
+            wk_df,
+            x="week_num",
+            y="lift_pct",
             text=wk_df["lift_pct"].map(lambda x: f"{x:+.1f}%"),
-            color="lift_pct", color_continuous_scale="RdYlGn", color_continuous_midpoint=0,
-            labels={"week_num": "Week (Post-Launch)", "lift_pct": "Lift vs Control (%)"},
+            color="lift_pct",
+            color_continuous_scale="RdYlGn",
+            color_continuous_midpoint=0,
+            labels={"week_num": "Week Number", "lift_pct": "Lift vs Control (%)"},
         )
         fig_n2.update_traces(textposition="outside", cliponaxis=False)
+        fig_n2.update_coloraxes(showscale=False)
         fig_n2.update_yaxes(range=[-8, 46])
         fig_n2.update_layout(height=340, margin=dict(t=20, b=20), showlegend=False)
         st.plotly_chart(fig_n2, use_container_width=True)
 
-    t_halo, c_halo, diff_halo, p_halo = ab["halo"]
-    st.info(
-        f"**Bonus — Causal Daytime Halo Check (Difference-in-Differences, Weeks 9–16 minus Weeks 1–8):** "
-        f"Free Delivery Δ = `+{t_halo:.4f}` day orders/user vs Control Δ = `+{c_halo:.4f}` | "
-        f"Net DiD = **`+{diff_halo:.4f}`** (`p = {p_halo:.4f}`, **not statistically significant**). "
-        "Free night delivery did **not** build a statistically significant daytime ordering habit."
+    st.subheader("Daytime Halo Effect (Difference-in-Differences)")
+    fig_halo = px.bar(
+        ab["halo_plot"],
+        x="Experiment Group",
+        y="Daytime Orders per User",
+        color="Period",
+        barmode="group",
+        text=ab["halo_plot"]["Daytime Orders per User"].map(lambda x: f"{x:.3f}"),
+        color_discrete_map={"Pre-Launch (Weeks 1–8)": "#94A3B8", "Post-Launch (Weeks 9–16)": "#2563EB"},
     )
+    fig_halo.update_traces(textposition="outside", cliponaxis=False)
+    fig_halo.update_layout(height=320, margin=dict(t=20, b=20))
+    st.plotly_chart(fig_halo, use_container_width=True)
+    st.dataframe(ab["halo_summary"], use_container_width=True, hide_index=True)
 
 # ==============================================================================
-# TAB 3: M1 DATA QUALITY & M3 THE 12 BUSINESS QUESTIONS
-# ==============================================================================
-with tab_q12:
-    st.subheader("M1: Data Cleaning Audit (Before → After)")
-    m1_rows = [
-        {"Step": "Raw rows loaded", "Count": audit["raw_rows"], "Action / Notes": "Raw orders.csv across 16 weeks (2026-08-03 to 2026-11-23 IST)"},
-        {"Step": "UTC timestamps converted to IST", "Count": audit["raw_utc_rows"], "Action / Notes": "legacy_pos rows with trailing 'Z' converted (+05:30). Prevented 8,769 night orders from misclassifying as day."},
-        {"Step": "City strings standardized", "Count": audit["city_spelling_fixes"], "Action / Notes": "Mapped Bangalore/BLR, Bombay, Gurgaon, Hyd, lowercase & spaces → 4 canonical cities."},
-        {"Step": "Duplicate order_id removed", "Count": audit["duplicate_rows_removed"], "Action / Notes": "Kept 'app' over 'legacy_pos' (0 value conflicts across all 3,702 pairs)."},
-        {"Step": "Test orders excluded (is_test=True)", "Count": audit["test_rows_removed"], "Action / Notes": "917 raw test rows (17 were duplicate pairs removed in dedup step)."},
-        {"Step": "Clean REFUNDED rows", "Count": audit["clean_refund_rows"], "Action / Notes": "Negative GMV rows (-R suffix) aggregated by parent_order_id for Net GMV & refund rate."},
-        {"Step": "Clean CANCELLED rows", "Count": audit["clean_cancelled_rows"], "Action / Notes": "Excluded from delivered-order KPIs."},
-        {"Step": "Final Clean DELIVERED Orders", "Count": audit["clean_delivered_orders"], "Action / Notes": "Analysis base (143,255 pre-launch + 173,726 since-launch)."},
-    ]
-    st.dataframe(pd.DataFrame(m1_rows), use_container_width=True, hide_index=True)
-
-    st.subheader("M3: The 12 Business Questions (Live DuckDB Answers & SQL)")
-    con = duckdb.connect()
-    con.register("orders", orders)
-    con.register("stores", stores)
-    con.register("exp", exp)
-    con.register("store_nights", store_nights)
-
-    q_specs = [
-        ("Q1", "Delivered orders after cleaning (all 16 weeks)", "SELECT COUNT(*) AS delivered_orders FROM orders;"),
-        ("Q2", "Net GMV (GMV - refunds) by city since launch, ranked", "SELECT city, ROUND(SUM(net_gmv), 2) AS net_gmv FROM orders WHERE since_launch GROUP BY city ORDER BY net_gmv DESC;"),
-        ("Q3", "Share of orders since launch that are night orders (%)", "SELECT ROUND(100.0 * AVG(CASE WHEN is_night THEN 1 ELSE 0 END), 2) AS night_share_pct FROM orders WHERE since_launch;"),
-        ("Q4", "Average order value (GMV) of night and day orders since launch", "SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS window, ROUND(AVG(gmv), 2) AS aov FROM orders WHERE since_launch GROUP BY is_night;"),
-        ("Q5", "On-time % (delivered <= promised mins) for night and day since launch", "SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS window, ROUND(100.0 * AVG(CASE WHEN on_time THEN 1 ELSE 0 END), 2) AS on_time_pct FROM orders WHERE since_launch GROUP BY is_night;"),
-        ("Q6", "Contribution margin / order for night & day since launch (incl. 0-order store-nights)", """WITH sc AS (SELECT SUM(night_store_cost) AS total_sc FROM store_nights)
-SELECT CASE WHEN o.is_night THEN 'Night' ELSE 'Day' END AS window,
-       ROUND((SUM(o.var_margin) - CASE WHEN o.is_night THEN MAX(sc.total_sc) ELSE 0 END) / COUNT(*), 2) AS cm_per_order
-FROM orders o CROSS JOIN sc
-WHERE o.since_launch GROUP BY o.is_night;"""),
-        ("Q7", "City with the most negative contribution margin per night order", """WITH sc AS (SELECT city, SUM(night_store_cost) AS city_sc FROM store_nights GROUP BY city)
-SELECT o.city, ROUND((SUM(o.var_margin) - MAX(sc.city_sc)) / COUNT(*), 2) AS night_cm_per_order
-FROM orders o JOIN sc ON o.city = sc.city
-WHERE o.since_launch AND o.is_night GROUP BY o.city ORDER BY night_cm_per_order ASC LIMIT 1;"""),
-        ("Q8", "Night repeat rate (% of night customers since launch with >= 2 orders)", "SELECT ROUND(100.0 * AVG(CASE WHEN cnt >= 2 THEN 1 ELSE 0 END), 2) AS repeat_pct FROM (SELECT customer_id, COUNT(*) AS cnt FROM orders WHERE since_launch AND is_night GROUP BY customer_id);"),
-        ("Q9", "Refund rate (refunded GMV as % of GMV) for night and day since launch", "SELECT CASE WHEN is_night THEN 'Night' ELSE 'Day' END AS window, ROUND(100.0 * SUM(refund_amt) / SUM(gmv), 2) AS refund_rate_pct FROM orders WHERE since_launch GROUP BY is_night;"),
-        ("Q10", "Duplicate order rows removed during cleaning", f"-- Python deduplication audit\nSELECT {audit['duplicate_rows_removed']} AS duplicate_rows_removed;"),
-        ("Q11", "Raw rows with timestamps stamped in UTC", f"-- legacy_pos rows with trailing 'Z'\nSELECT {audit['raw_utc_rows']} AS raw_utc_rows;"),
-        ("Q12", "Experiment: night orders/assigned user & % lift (free_delivery vs control)", """WITH u AS (SELECT customer_id, COUNT(*) AS n_ord FROM orders WHERE since_launch AND is_night GROUP BY customer_id),
-grp AS (SELECT e.experiment_group, ROUND(AVG(COALESCE(u.n_ord, 0)), 4) AS orders_per_user FROM exp e LEFT JOIN u ON e.customer_id = u.customer_id GROUP BY e.experiment_group)
-SELECT MAX(CASE WHEN experiment_group='free_delivery' THEN orders_per_user END) AS free_delivery,
-       MAX(CASE WHEN experiment_group='control' THEN orders_per_user END) AS control,
-       ROUND(100.0 * (MAX(CASE WHEN experiment_group='free_delivery' THEN orders_per_user END) - MAX(CASE WHEN experiment_group='control' THEN orders_per_user END)) / MAX(CASE WHEN experiment_group='control' THEN orders_per_user END), 2) AS lift_pct
-FROM grp;"""),
-    ]
-
-    ans_rows = []
-    for qid, qtext, sql in q_specs:
-        res = con.execute(sql).df()
-        ans_str = " | ".join([", ".join(f"{col}: {row[col]}" for col in res.columns) for _, row in res.iterrows()])
-        ans_rows.append({"#": qid, "Question": qtext, "Answer": ans_str})
-    st.dataframe(pd.DataFrame(ans_rows), use_container_width=True, hide_index=True)
-
-    with st.expander("View All 12 DuckDB SQL Queries"):
-        for qid, qtext, sql in q_specs:
-            st.markdown(f"**{qid}. {qtext}**")
-            st.code(sql, language="sql")
-
-# ==============================================================================
-# TAB 4: M6 CFO MEMO & M7 AI JUDGMENT
-# ==============================================================================
-with tab_memo:
-    col_m, col_ai = st.columns(2)
-    with col_m:
-        st.subheader("M6: 1-Page Executive CFO Memo")
-        st.markdown(
-            """
-            **TO:** Chief Financial Officer, Zippto  
-            **SUBJECT:** Zippto Night Owl (00:00–04:00 IST) — Financial & Experiment Verdict  
-
-            **DECISION: Restructure Immediately — Exit Hyderabad & Gurugram Nights, End Free-Delivery Waiver, Restrict Bengaluru & Mumbai to 00:00–02:00 IST.**  
-            The CFO is right: Night Owl currently burns cash (`-₹631.5k` in 8 weeks, `-₹21.52/order`), and Growth's free-delivery promo failed to create lasting habits.
-
-            **3 Pieces of Evidence:**
-            1. **Fixed Dark-Store Economics Break Only at High Density & Early Night Hours:** Night orders earn `₹48.71` variable margin/order (`₹113.71` net rev − `₹58` rider − `₹7` pack), which cannot cover `₹70.23/order` in fixed store overhead (`₹2,300/store-night`). **Hyderabad (`-₹52.14/order`)** and **Gurugram (`-₹50.65/order`)** account for **84% (`-₹529.3k`)** of total losses. Across all cities, `00:00–01:00` is profitable (`+₹6.90/order`), whereas `02:00–04:00` loses `-₹48.22` to `-₹124.64/order`.
-            2. **Free-Delivery Experiment Destroyed Margin with 100% Novelty Decay:** Waiving the `₹25` delivery fee lifted night orders/user by `+14.86%` (`0.7467` vs `0.6501`, `p < 0.0001`), **but** had no effect on conversion (`p = 0.377`) or AOV (`p = 0.707`), and slashed variable margin/user by **`-30.96%`** (`₹40.30 → ₹27.82`). Critically, weekly lift collapsed from **`+36.6%` in Week 9 to `-0.03%` by Week 16**.
-            3. **No Daytime Habit Halo:** Difference-in-Differences on daytime orders shows no statistically significant spillover (`+0.0392` orders/user, `p = 0.1252`).
-
-            **Key Risks & Mitigations:**
-            - *High-repeat night cohort churn (`85.7%` repeat rate):* Keep `00:00–02:00` open in Bengaluru/Mumbai with a `₹25` fee (or free delivery only above `₹599` MOV).
-            - *Rider supply attrition:* Reallocate `02:00–04:00` night riders to `22:00–01:00` peak late-evening shifts (`₹90/order` margin in `22:00–24:00`).
-            """
-        )
-    with col_ai:
-        st.subheader("M7: AI Judgment & Verification Log")
-        st.markdown(
-            """
-            **Where AI Helped:**
-            - Accelerated boilerplate generation for DuckDB SQL queries, Plotly visuals, and Welch t-test / Chi-Square experiment tables.
-            - Scaffolded the Streamlit dashboard and natural-language-to-SQL interface.
-
-            **How Every AI Output Was Verified:**
-            - **Row-Count & Boundary Reconciliation:** Verified `340,249` raw rows = `316,981` delivered + `10,005` refunds + `8,661` cancelled + `3,702` duplicates + `900` test rows. Tested UTC→IST conversion explicitly on `18:30–23:59 UTC` rows (`8,769` orders shifted into the night window).
-            - **Manual Unit-Economics Tie-Out:** Cross-checked a single store (`SBEN01`: `2,588` night orders, `₹129,436.62` variable margin − `56 × ₹2,300 = ₹128,800` → `+₹636.62` net CM = `+₹0.25/order`) against the SQL/pandas totals.
-            - **Statistical Cross-Check:** Verified zero-inflated order-count t-tests with non-parametric Mann-Whitney U (`p = 0.016`) and two-proportion z-tests.
-
-            **One Place AI Was Wrong (Caught & Fixed):**
-            - AI initially computed night store costs by grouping `orders` by `(store_id, date_ist)` and multiplying unique pairs by `₹2,300`—which misses any store-night with 0 orders, and in the dashboard it allocated store-level drill-down margin using `var_margin_po` only (making losing stores look `+₹48/order` profitable!). We replaced it with a complete `16 stores × 56 nights` cross-join spine and true store-level `cm_per_order`, revealing that **15 of 16 night stores lose money**.
-            """
-        )
-
-# ==============================================================================
-# TAB 5: BONUS — 4-WEEK NIGHT DEMAND FORECAST (Weeks 17–20)
+# TAB 3: 4-WEEK NIGHT DEMAND FORECAST (Weeks 17–20)
 # ==============================================================================
 with tab_forecast:
-    st.subheader("4-Week Night Order Demand Forecast (Weeks 17–20)")
-    st.caption("OLS trend extrapolation across Weeks 9–16 with 95% prediction intervals and experiment-group split.")
+    st.subheader("4-Week Night Demand Forecast (Weeks 17–20)")
+    fc_mode = st.radio("Forecast View", ["By City (All Night Orders)", "By Experiment Group"], horizontal=True)
 
     sl_night = orders[orders["since_launch"] & orders["is_night"]]
-    wk_city = (
-        sl_night.groupby(["city", "week_num"], as_index=False)["order_id"]
-        .count()
-        .rename(columns={"order_id": "night_orders"})
-    )
 
-    f_rows = []
-    for city, grp in wk_city.groupby("city"):
-        x = grp["week_num"].values.astype(float)
-        y = grp["night_orders"].values.astype(float)
-        res = stats.linregress(x, y)
-        y_hat = res.intercept + res.slope * x
-        s_err = np.sqrt(np.sum((y - y_hat) ** 2) / max(len(x) - 2, 1))
-        x_mean = np.mean(x)
-        sxx = np.sum((x - x_mean) ** 2)
-        t_crit = stats.t.ppf(0.975, df=max(len(x) - 2, 1))
-        for w in [17, 18, 19, 20]:
-            pred = max(0.0, res.intercept + res.slope * w)
-            pi = t_crit * s_err * np.sqrt(1.0 + 1.0 / len(x) + ((w - x_mean) ** 2) / sxx)
-            f_rows.append({
-                "city": city,
-                "week_num": w,
-                "night_orders": round(pred, 1),
-                "pi_low": max(0.0, round(pred - pi, 1)),
-                "pi_high": round(pred + pi, 1),
-                "type": "Forecast",
-            })
-
-    wk_city["type"] = "Actual"
-    fc_df = pd.DataFrame(f_rows)
-    combined = pd.concat([wk_city, fc_df[["city", "week_num", "night_orders", "type"]]], ignore_index=True)
-
-    fig_fc = px.line(
-        combined,
-        x="week_num",
-        y="night_orders",
-        color="city",
-        line_dash="type",
-        markers=True,
-        labels={"week_num": "Week", "night_orders": "Night Orders", "city": "City", "type": "Series"},
-    )
-    fig_fc.add_vline(x=16.5, line_dash="dot", line_color="#64748B", annotation_text="Forecast Start")
-    fig_fc.update_layout(height=380, margin=dict(t=20, b=20))
-    st.plotly_chart(fig_fc, use_container_width=True)
-
-    col_f1, col_f2 = st.columns(2)
-    with col_f1:
-        st.markdown("**Forecast Table (Point Estimates + Total)**")
-        fc_pivot = fc_df.pivot(index="week_num", columns="city", values="night_orders")
-        fc_pivot["Total"] = fc_pivot.sum(axis=1)
-        fc_pivot = fc_pivot.reset_index().rename(columns={"week_num": "Wk"})
-        st.dataframe(fc_pivot.round(0), use_container_width=True, hide_index=True)
-    with col_f2:
-        st.markdown("**95% Prediction Intervals (Week 20)**")
-        st.dataframe(
-            fc_df[fc_df["week_num"] == 20][["city", "night_orders", "pi_low", "pi_high"]].rename(
-                columns={"city": "City", "night_orders": "Week 20 Est.", "pi_low": "95% Low", "pi_high": "95% High"}
-            ),
-            use_container_width=True,
-            hide_index=True,
+    if fc_mode == "By City (All Night Orders)":
+        wk_city = (
+            sl_night.groupby(["city", "week_num"], as_index=False)["order_id"]
+            .count()
+            .rename(columns={"order_id": "night_orders"})
         )
+        f_rows = []
+        for city, grp in wk_city.groupby("city"):
+            x = grp["week_num"].values.astype(float)
+            y = grp["night_orders"].values.astype(float)
+            res = stats.linregress(x, y)
+            y_hat = res.intercept + res.slope * x
+            s_err = np.sqrt(np.sum((y - y_hat) ** 2) / max(len(x) - 2, 1))
+            x_mean = np.mean(x)
+            sxx = np.sum((x - x_mean) ** 2)
+            t_crit = stats.t.ppf(0.975, df=max(len(x) - 2, 1))
+            for w in [17, 18, 19, 20]:
+                pred = max(0.0, res.intercept + res.slope * w)
+                pi = t_crit * s_err * np.sqrt(1.0 + 1.0 / len(x) + ((w - x_mean) ** 2) / sxx)
+                f_rows.append({
+                    "city": city,
+                    "week_num": w,
+                    "night_orders": round(pred, 1),
+                    "pi_low": max(0.0, round(pred - pi, 1)),
+                    "pi_high": round(pred + pi, 1),
+                    "type": "Forecast",
+                })
 
-    st.info(
-        "**Forecast Caveat:** Total night demand trends downward (`3,436 → 3,281` orders/week by Week 20) mainly because "
-        "`free_delivery` novelty decays sharply (`2,287 → 1,777`), whereas `control` demand is flat-to-slightly growing (`1,659 → 1,761`). "
-        "8 weeks is a short horizon without seasonal controls."
-    )
+        wk_city["type"] = "Actual"
+        fc_df = pd.DataFrame(f_rows)
+        combined = pd.concat([wk_city, fc_df[["city", "week_num", "night_orders", "type"]]], ignore_index=True)
+
+        fig_fc = px.line(
+            combined,
+            x="week_num",
+            y="night_orders",
+            color="city",
+            line_dash="type",
+            markers=True,
+            labels={"week_num": "Week Number", "night_orders": "Night Orders", "city": "City", "type": "Series"},
+        )
+        fig_fc.add_vline(x=16.5, line_dash="dot", line_color="#64748B", annotation_text="Forecast Start")
+        fig_fc.update_layout(height=380, margin=dict(t=20, b=20))
+        st.plotly_chart(fig_fc, use_container_width=True)
+
+        st.markdown("**Forecasted Weekly Night Orders**")
+        fc_pivot = fc_df.pivot(index="week_num", columns="city", values="night_orders")
+        fc_pivot["Total Night Orders"] = fc_pivot.sum(axis=1)
+        fc_pivot = fc_pivot.reset_index().rename(columns={"week_num": "Week Number"})
+        st.dataframe(fc_pivot.round(0), use_container_width=True, hide_index=True)
+
+        st.markdown("**Week 20 Prediction Intervals (95% Confidence)**")
+        pi_tbl = fc_df[fc_df["week_num"] == 20][["city", "night_orders", "pi_low", "pi_high"]].rename(columns={
+            "city": "City",
+            "night_orders": "Week 20 Forecast",
+            "pi_low": "95% Prediction Interval (Low)",
+            "pi_high": "95% Prediction Interval (High)",
+        })
+        st.dataframe(pi_tbl, use_container_width=True, hide_index=True)
+    else:
+        wk_exp = (
+            sl_night.groupby(["experiment_group", "week_num"], as_index=False)["order_id"]
+            .count()
+            .rename(columns={"order_id": "night_orders"})
+        )
+        f_exp_rows = []
+        for grp_name, grp in wk_exp.groupby("experiment_group"):
+            res = stats.linregress(grp["week_num"].values.astype(float), grp["night_orders"].values.astype(float))
+            for w in [17, 18, 19, 20]:
+                f_exp_rows.append({
+                    "experiment_group": grp_name,
+                    "week_num": w,
+                    "night_orders": round(max(0.0, res.intercept + res.slope * w), 1),
+                    "type": "Forecast",
+                })
+        wk_exp["type"] = "Actual"
+        fc_exp_df = pd.DataFrame(f_exp_rows)
+        comb_exp = pd.concat([wk_exp, fc_exp_df], ignore_index=True)
+        fig_fc_exp = px.line(
+            comb_exp,
+            x="week_num",
+            y="night_orders",
+            color="experiment_group",
+            line_dash="type",
+            markers=True,
+            labels={"week_num": "Week Number", "night_orders": "Night Orders", "experiment_group": "Experiment Group", "type": "Series"},
+        )
+        fig_fc_exp.add_vline(x=16.5, line_dash="dot", line_color="#64748B", annotation_text="Forecast Start")
+        fig_fc_exp.update_layout(height=380, margin=dict(t=20, b=20))
+        st.plotly_chart(fig_fc_exp, use_container_width=True)
+
+        exp_piv = fc_exp_df.pivot(index="week_num", columns="experiment_group", values="night_orders")
+        exp_piv["Total Night Orders"] = exp_piv.sum(axis=1)
+        exp_piv = exp_piv.reset_index().rename(columns={
+            "week_num": "Week Number",
+            "control": "Control",
+            "free_delivery": "Free Delivery",
+        })
+        st.dataframe(exp_piv.round(0), use_container_width=True, hide_index=True)
 
 # ==============================================================================
-# TAB 6: BONUS — "ASK THE DATA" AI CHAT (Text-to-SQL via DuckDB + Gemini)
+# TAB 4: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
 # ==============================================================================
 with tab_chat:
-    st.subheader("Ask the Data (Natural Language → DuckDB SQL)")
-    st.caption("Ask any business question about the cleaned Zippto dataset. Generates and runs read-only DuckDB SQL automatically.")
+    st.subheader("Ask the Data")
 
     api_key = os.getenv("GEMINI_API_KEY", "")
     if not api_key:
@@ -705,7 +635,7 @@ with tab_chat:
         except Exception:
             api_key = ""
     if not api_key:
-        api_key = st.text_input("Enter Gemini API Key (or set GEMINI_API_KEY in Streamlit Secrets)", type="password")
+        api_key = st.text_input("Gemini API Key", type="password")
 
     SCHEMA_PROMPT = """
 You are a senior data analyst writing DuckDB SQL for Zippto's cleaned dataset.
@@ -731,32 +661,33 @@ Rules:
         st.session_state.chat_history = []
 
     sample_qs = [
-        ("Night AOV & On-Time", "What is the night AOV and on-time % by city since launch?"),
-        ("Peak Free-Delivery Wk", "Which week had the highest night orders for the free_delivery group?"),
-        ("Night vs Day Refunds", "Compare average discount and refund rate between night and day orders since launch."),
-        ("Top 5 Stores Night GMV", "Which 5 stores had the highest total night GMV since launch?"),
+        ("Night AOV & On-Time % by City", "What is the night AOV and on-time % by city since launch?"),
+        ("Peak Week for Free Delivery", "Which week had the highest night orders for the free_delivery group?"),
+        ("Night vs Day Refunds & Discounts", "Compare average discount and refund rate between night and day orders since launch."),
+        ("Top 5 Stores by Night GMV", "Which 5 stores had the highest total night GMV since launch?"),
     ]
-    st.write("**Quick examples:**")
-    q_cols = st.columns(4)
+    r1_cols = st.columns(2)
+    r2_cols = st.columns(2)
+    btn_slots = [r1_cols[0], r1_cols[1], r2_cols[0], r2_cols[1]]
     selected_sample = None
     for idx, (btn_label, full_q) in enumerate(sample_qs):
-        if q_cols[idx].button(btn_label, key=f"sq_{idx}", use_container_width=True):
+        if btn_slots[idx].button(btn_label, key=f"sq_{idx}", use_container_width=True):
             selected_sample = full_q
 
     for msg in st.session_state.chat_history:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
             if msg.get("sql"):
-                with st.expander("View Generated DuckDB SQL"):
+                with st.expander("Generated SQL"):
                     st.code(msg["sql"], language="sql")
             if msg.get("df") is not None:
                 st.dataframe(msg["df"], use_container_width=True, hide_index=True)
 
-    user_q = st.chat_input("Ask a question about Zippto Night Owl...") or selected_sample
+    user_q = st.chat_input("Ask a question about the Zippto dataset...") or selected_sample
 
     if user_q:
         if not api_key:
-            st.error("Please provide a Gemini API key above to run the AI Chat.")
+            st.error("Gemini API key is required.")
         else:
             st.session_state.chat_history.append({"role": "user", "content": user_q})
             with st.chat_message("user"):
@@ -770,7 +701,7 @@ Rules:
                     sql_query = sql_match.group(1).strip() if sql_match else raw_sql_text.strip()
 
                     if not sql_query.upper().lstrip().startswith(("SELECT", "WITH")) or FORBIDDEN_SQL_RE.search(sql_query):
-                        st.error("Blocked non-read-only SQL query for safety.")
+                        st.error("Blocked non-read-only SQL query.")
                     else:
                         con = duckdb.connect()
                         con.register("orders", orders)
@@ -779,7 +710,7 @@ Rules:
                         con.register("store_nights", store_nights)
                         res_df = con.execute(sql_query).df()
 
-                        with st.expander("View Generated DuckDB SQL"):
+                        with st.expander("Generated SQL"):
                             st.code(sql_query, language="sql")
                         st.dataframe(res_df, use_container_width=True, hide_index=True)
 
@@ -795,4 +726,4 @@ Rules:
                             "df": res_df,
                         })
                 except Exception as e:
-                    st.error(f"AI service temporarily unavailable ({e}). Please retry in a moment or inspect the pre-built SQL tabs.")
+                    st.error(f"Query failed: {e}")
