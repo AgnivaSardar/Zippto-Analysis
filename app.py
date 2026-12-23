@@ -19,6 +19,16 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    [data-testid="stToolbar"],
+    [data-testid="stToolbarActions"],
+    [data-testid="stMainMenu"],
+    [data-testid="stDecoration"],
+    #MainMenu,
+    .stDeployButton,
+    footer {
+        display: none !important;
+        visibility: hidden !important;
+    }
     .block-container { padding-top: 1.25rem; padding-bottom: 2rem; }
     div[data-testid="metric-container"] {
         background-color: #F8FAFC;
