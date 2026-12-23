@@ -123,6 +123,90 @@ def generate_sql_with_fallback(client: genai.Client, prompt: str) -> str:
     raise RuntimeError(f"All Gemini models failed ({last_err})")
 
 
+AI_COLUMN_LABELS = {
+    "city": "City",
+    "store_id": "Store ID",
+    "customer_id": "Customer ID",
+    "rider_id": "Rider ID",
+    "order_id": "Order ID",
+    "week_num": "Week Number",
+    "hour_ist": "Hour (IST)",
+    "hour_band": "Hour Band (IST)",
+    "date_ist": "Date (IST)",
+    "experiment_group": "Experiment Group",
+    "night_enabled": "Night Enabled",
+    "is_night": "Night Order",
+    "since_launch": "Since Launch",
+    "orders": "Orders",
+    "total_orders": "Total Orders",
+    "night_orders": "Night Orders",
+    "gmv": "GMV (₹)",
+    "total_gmv": "Total GMV (₹)",
+    "night_gmv": "Night GMV (₹)",
+    "total_night_gmv": "Total Night GMV (₹)",
+    "net_gmv": "Net GMV (₹)",
+    "aov": "Average Order Value (₹)",
+    "night_aov": "Night Average Order Value (₹)",
+    "day_aov": "Day Average Order Value (₹)",
+    "avg_order_value": "Average Order Value (₹)",
+    "on_time_pct": "On-Time %",
+    "ontime_pct": "On-Time %",
+    "refund_amt": "Refund Amount (₹)",
+    "refund_rate": "Refund Rate (%)",
+    "refund_rate_pct": "Refund Rate (%)",
+    "refund_pct": "Refund Rate (%)",
+    "discount": "Discount (₹)",
+    "avg_discount": "Average Discount (₹)",
+    "delivery_fee": "Delivery Fee (₹)",
+    "net_revenue": "Net Revenue (₹)",
+    "packaging_cost": "Packaging Cost (₹)",
+    "rider_cost_per_order": "Rider Cost per Order (₹)",
+    "var_margin": "Variable Margin (₹)",
+    "night_var_margin": "Night Variable Margin (₹)",
+    "night_store_cost": "Night Store Cost (₹)",
+    "night_cm": "Night Contribution Margin (₹)",
+    "cm_per_order": "Contribution Margin per Order (₹)",
+    "repeat_rate": "Repeat Rate (%)",
+    "repeat_pct": "Repeat Rate (%)",
+    "orders_per_user": "Orders per User",
+}
+
+_TOKEN_EXPANSIONS = {
+    "aov": "Average Order Value",
+    "gmv": "GMV",
+    "cm": "Contribution Margin",
+    "var": "Variable",
+    "rev": "Revenue",
+    "pct": "%",
+    "avg": "Average",
+    "tot": "Total",
+    "amt": "Amount",
+    "num": "Number",
+    "id": "ID",
+    "ist": "IST",
+    "po": "per Order",
+    "disc": "Discount",
+    "deliv": "Delivery",
+    "on-time": "On-Time",
+}
+
+
+def format_ai_table_headers(res_df: pd.DataFrame) -> pd.DataFrame:
+    """Convert raw snake_case SQL column names into exact, human-readable business headers."""
+    renamed = {}
+    for col in res_df.columns:
+        key = str(col).strip()
+        low = key.lower()
+        if low in AI_COLUMN_LABELS:
+            renamed[col] = AI_COLUMN_LABELS[low]
+        elif "_" in key or key.islower():
+            parts = low.replace("on_time", "on-time").split("_")
+            words = [_TOKEN_EXPANSIONS.get(p, p.capitalize()) for p in parts if p]
+            label = " ".join(words).replace(" %", " (%)")
+            renamed[col] = label
+    return res_df.rename(columns=renamed)
+
+
 def run_ab_suite(orders_df: pd.DataFrame, exp_df: pd.DataFrame):
     """Compute randomisation checks, ITT experiment metrics with 95% CIs, weekly novelty lift, and daytime halo DiD."""
     grp_counts = exp_df["experiment_group"].value_counts()
@@ -654,6 +738,7 @@ Available tables:
 
 Rules:
 - Return ONLY a single valid DuckDB SELECT or WITH query wrapped in ```sql ... ```.
+- Alias EVERY output column using exact, human-readable business headings in double quotes (e.g., "City", "Night Average Order Value (₹)", "On-Time %", "Refund Rate (%)", "Average Discount (₹)", "Night GMV (₹)"), never snake_case identifiers.
 - Never use DROP, DELETE, INSERT, UPDATE, ALTER, or CREATE.
 """
 
@@ -705,7 +790,7 @@ Rules:
                         con.register("stores", stores)
                         con.register("exp", exp)
                         con.register("store_nights", store_nights)
-                        res_df = con.execute(sql_query).df()
+                        res_df = format_ai_table_headers(con.execute(sql_query).df())
 
                         st.dataframe(res_df, use_container_width=True, hide_index=True)
 
