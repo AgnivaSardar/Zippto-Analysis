@@ -36,7 +36,7 @@ st.markdown(
 @st.cache_data
 def load_data():
     orders = pd.read_parquet("cleaned_data/orders_delivered.parquet")
-    stores = pd.read_csv("1797833337810-zippto_night_owl_v1.1/stores.csv")
+    stores = pd.read_csv("cleaned_data/stores.csv")
     return orders, stores
 
 orders, stores = load_data()
