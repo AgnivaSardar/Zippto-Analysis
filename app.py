@@ -676,12 +676,9 @@ Rules:
 
     for msg in st.session_state.chat_history:
         with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-            if msg.get("sql"):
-                with st.expander("Generated SQL"):
-                    st.code(msg["sql"], language="sql")
             if msg.get("df") is not None:
                 st.dataframe(msg["df"], use_container_width=True, hide_index=True)
+            st.markdown(msg["content"])
 
     user_q = st.chat_input("Ask a question about the Zippto dataset...") or selected_sample
 
@@ -710,8 +707,6 @@ Rules:
                         con.register("store_nights", store_nights)
                         res_df = con.execute(sql_query).df()
 
-                        with st.expander("Generated SQL"):
-                            st.code(sql_query, language="sql")
                         st.dataframe(res_df, use_container_width=True, hide_index=True)
 
                         summary_text = generate_sql_with_fallback(
@@ -722,7 +717,6 @@ Rules:
                         st.session_state.chat_history.append({
                             "role": "assistant",
                             "content": summary_text,
-                            "sql": sql_query,
                             "df": res_df,
                         })
                 except Exception as e:
