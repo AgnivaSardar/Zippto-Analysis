@@ -19,9 +19,9 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    [data-testid="stToolbar"],
     [data-testid="stToolbarActions"],
     [data-testid="stMainMenu"],
+    [data-testid="stStatusWidget"],
     [data-testid="stDecoration"],
     #MainMenu,
     .stDeployButton,
