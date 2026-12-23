@@ -39,7 +39,7 @@ ALL_BANDS = ["00:00-01:00", "01:00-02:00", "02:00-03:00", "03:00-04:00", "06:00-
 NIGHT_BANDS = ["00:00-01:00", "01:00-02:00", "02:00-03:00", "03:00-04:00"]
 DAY_BANDS = ["06:00-22:00", "22:00-24:00"]
 STORE_NIGHT_COST = 2300.0
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite"]
+GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
 FORBIDDEN_SQL_RE = re.compile(r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|CREATE|REPLACE|ATTACH|COPY)\b", re.IGNORECASE)
 
 
@@ -98,9 +98,23 @@ def compute_fixed_store_cost(
 
 
 def generate_sql_with_fallback(client: genai.Client, prompt: str) -> str:
-    """Call Gemini with model fallback and short exponential backoff on transient 503/429 errors."""
+    """Call Gemini with model fallback, dynamic model discovery on 404, and backoff on 503/429."""
+    candidates = list(GEMINI_MODELS)
+    try:
+        discovered = []
+        for m in client.models.list():
+            name = getattr(m, "name", "")
+            short = name.replace("models/", "")
+            methods = getattr(m, "supported_generation_methods", None) or getattr(m, "supported_actions", None) or []
+            if "gemini" in short and "flash" in short and (not methods or "generateContent" in methods):
+                if short not in candidates and "2.0" not in short and "2.5-flash-lite" not in short:
+                    discovered.append(short)
+        candidates.extend(discovered[:4])
+    except Exception:
+        pass
+
     last_err = None
-    for model_name in GEMINI_MODELS:
+    for model_name in candidates:
         for attempt in range(2):
             try:
                 resp = client.models.generate_content(model=model_name, contents=prompt)
@@ -109,7 +123,7 @@ def generate_sql_with_fallback(client: genai.Client, prompt: str) -> str:
                 last_err = exc
                 msg = str(exc)
                 if "503" in msg or "429" in msg or "UNAVAILABLE" in msg:
-                    time.sleep(1.5 * (attempt + 1))
+                    time.sleep(1.2 * (attempt + 1))
                     continue
                 break
     raise RuntimeError(f"All Gemini models failed ({last_err})")
@@ -247,12 +261,12 @@ st.title("Zippto Night Owl — Executive Analytics")
 st.caption("Cleaned delivered orders (IST) · Fixed night store cost (₹2,300/store-night across 16 dark stores) dynamically allocated")
 
 tab_overview, tab_exp, tab_q12, tab_memo, tab_forecast, tab_chat = st.tabs([
-    "Overview & Unit Economics",
-    "Experiment & Novelty (M4)",
-    "12 Questions & Data Quality",
-    "CFO Memo & AI Judgment",
-    "4-Week Forecast",
-    "Ask the Data (AI Chat)",
+    "Overview & Economics",
+    "Experiment (M4)",
+    "12 Qs & Audit",
+    "CFO Memo & AI",
+    "Forecast",
+    "Ask the Data",
 ])
 
 # ==============================================================================
@@ -316,7 +330,7 @@ with tab_overview:
             st.plotly_chart(fig_hb, use_container_width=True)
 
         with col_r:
-            st.subheader("City Margin: Selected Filter vs Night-Only")
+            st.subheader("Contribution Margin / Order by City")
             city_stores = stores.groupby("city")["night_enabled"].sum()
             by_city = df.groupby("city", as_index=False).agg(
                 orders=("order_id", "count"),
@@ -333,9 +347,9 @@ with tab_overview:
             by_city = by_city.sort_values("cm_per_order")
 
             min_v, max_v = by_city["cm_per_order"].min(), by_city["cm_per_order"].max()
-            span = max(abs(max_v - min_v), 20.0)
-            x_min = min(0.0, min_v) - 0.25 * span
-            x_max = max(0.0, max_v) + 0.25 * span
+            span = max(abs(max_v - min_v), 25.0)
+            x_min = min(0.0, min_v) - 0.35 * span
+            x_max = max(0.0, max_v) + 0.30 * span
 
             fig_city = px.bar(
                 by_city,
@@ -348,9 +362,11 @@ with tab_overview:
                 text=by_city["cm_per_order"].map(lambda x: f"₹{x:.2f}"),
                 labels={"cm_per_order": "Contribution Margin / Order (₹)", "city": ""},
             )
-            fig_city.update_traces(textposition="outside", cliponaxis=False)
+            fig_city.update_traces(textposition="auto", cliponaxis=False)
+            fig_city.update_coloraxes(showscale=False)
             fig_city.update_xaxes(range=[x_min, x_max])
-            fig_city.update_layout(height=360, margin=dict(t=30, b=20, l=10, r=40), showlegend=False)
+            fig_city.update_yaxes(automargin=True)
+            fig_city.update_layout(height=360, margin=dict(t=30, b=20, l=10, r=20), showlegend=False)
             st.plotly_chart(fig_city, use_container_width=True)
 
         # Unit Economics Waterfall Table
@@ -366,7 +382,7 @@ with tab_overview:
             var_margin_po=("var_margin", "mean"),
             var_margin_tot=("var_margin", "sum"),
         )
-        wf["Segment"] = wf["is_night"].map({True: "Night (00:00–04:00 IST)", False: "Day (04:00–24:00 IST)"})
+        wf["Segment"] = wf["is_night"].map({True: "Night (00–04)", False: "Day (04–24)"})
         wf["store_cost_tot"] = np.where(wf["is_night"], fixed_store_cost, 0.0)
         wf["store_cost_po"] = wf["store_cost_tot"] / wf["orders"]
         wf["cm_per_order"] = (wf["var_margin_tot"] - wf["store_cost_tot"]) / wf["orders"]
@@ -375,17 +391,34 @@ with tab_overview:
             ["Segment", "orders", "gmv_po", "discount_po", "fee_po", "net_rev_po", "rider_po", "pack_po", "store_cost_po", "cm_per_order", "total_cm"]
         ].rename(columns={
             "orders": "Orders",
-            "gmv_po": "AOV (₹)",
-            "discount_po": "Discount (₹)",
-            "fee_po": "Deliv Fee (₹)",
-            "net_rev_po": "Net Rev (₹)",
-            "rider_po": "Rider (₹)",
-            "pack_po": "Pack (₹)",
-            "store_cost_po": "Store Cost (₹)",
-            "cm_per_order": "CM / Order (₹)",
-            "total_cm": "Total CM (₹)",
+            "gmv_po": "AOV",
+            "discount_po": "Disc",
+            "fee_po": "Fee",
+            "net_rev_po": "Net Rev",
+            "rider_po": "Rider",
+            "pack_po": "Pack",
+            "store_cost_po": "Store",
+            "cm_per_order": "CM/Ord",
+            "total_cm": "Total CM",
         })
-        st.dataframe(wf_disp.round(2), use_container_width=True, hide_index=True)
+        st.dataframe(
+            wf_disp.round(2),
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Segment": st.column_config.TextColumn("Segment", width="small"),
+                "Orders": st.column_config.NumberColumn("Orders", format="%d"),
+                "AOV": st.column_config.NumberColumn("AOV", format="₹%.2f"),
+                "Disc": st.column_config.NumberColumn("Disc", format="₹%.2f"),
+                "Fee": st.column_config.NumberColumn("Fee", format="₹%.2f"),
+                "Net Rev": st.column_config.NumberColumn("Net Rev", format="₹%.2f"),
+                "Rider": st.column_config.NumberColumn("Rider", format="₹%.2f"),
+                "Pack": st.column_config.NumberColumn("Pack", format="₹%.2f"),
+                "Store": st.column_config.NumberColumn("Store", format="₹%.2f"),
+                "CM/Ord": st.column_config.NumberColumn("CM/Ord", format="₹%.2f"),
+                "Total CM": st.column_config.NumberColumn("Total CM", format="₹%.0f"),
+            },
+        )
 
         # Drill-Down: City -> Store Level (with true allocated night store cost)
         st.subheader("Drill-Down: City → Store Performance (with Allocated Night Store Cost)")
@@ -640,7 +673,8 @@ with tab_forecast:
         st.markdown("**Forecast Table (Point Estimates + Total)**")
         fc_pivot = fc_df.pivot(index="week_num", columns="city", values="night_orders")
         fc_pivot["Total"] = fc_pivot.sum(axis=1)
-        st.dataframe(fc_pivot.round(0), use_container_width=True)
+        fc_pivot = fc_pivot.reset_index().rename(columns={"week_num": "Wk"})
+        st.dataframe(fc_pivot.round(0), use_container_width=True, hide_index=True)
     with col_f2:
         st.markdown("**95% Prediction Intervals (Week 20)**")
         st.dataframe(
@@ -697,10 +731,10 @@ Rules:
         st.session_state.chat_history = []
 
     sample_qs = [
-        ("Night AOV & On-Time by City", "What is the night AOV and on-time % by city since launch?"),
-        ("Peak Free-Delivery Week", "Which week had the highest night orders for the free_delivery group?"),
-        ("Night vs Day Refund & Discount", "Compare average discount and refund rate between night and day orders since launch."),
-        ("Top 5 Stores by Night GMV", "Which 5 stores had the highest total night GMV since launch?"),
+        ("Night AOV & On-Time", "What is the night AOV and on-time % by city since launch?"),
+        ("Peak Free-Delivery Wk", "Which week had the highest night orders for the free_delivery group?"),
+        ("Night vs Day Refunds", "Compare average discount and refund rate between night and day orders since launch."),
+        ("Top 5 Stores Night GMV", "Which 5 stores had the highest total night GMV since launch?"),
     ]
     st.write("**Quick examples:**")
     q_cols = st.columns(4)
