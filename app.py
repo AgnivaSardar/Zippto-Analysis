@@ -157,6 +157,11 @@ def apply_theme_css(dark: bool) -> None:
             color: #0F172A !important;
             border-color: #CBD5E1 !important;
         }
+        [data-testid="stSidebarCollapseButton"] svg,
+        [data-testid="stExpandSidebarButton"] svg {
+            fill: #0F172A !important;
+            color: #0F172A !important;
+        }
         """
 
     st.markdown(
@@ -577,13 +582,15 @@ with tab_overview:
     repeat_rate = 100.0 * (cust_cnt >= 2).mean() if len(cust_cnt) else 0.0
     cm_per_order = (df["var_margin"].sum() - fixed_store_cost) / total_orders if total_orders else 0.0
 
-    c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("Orders", f"{total_orders:,}")
-    c2.metric("GMV", f"₹{total_gmv / 1e6:.2f}M")
-    c3.metric("Average Order Value", f"₹{aov:.2f}")
-    c4.metric("Contribution Margin / Order", f"₹{cm_per_order:.2f}")
-    c5.metric("Repeat Rate", f"{repeat_rate:.1f}%")
-    c6.metric("On-Time %", f"{on_time_pct:.1f}%")
+    r1_c1, r1_c2, r1_c3 = st.columns(3)
+    r1_c1.metric("Orders", f"{total_orders:,}")
+    r1_c2.metric("GMV", f"₹{total_gmv / 1e6:.2f}M")
+    r1_c3.metric("Average Order Value", f"₹{aov:.2f}")
+
+    r2_c1, r2_c2, r2_c3 = st.columns(3)
+    r2_c1.metric("Contribution Margin / Order", f"₹{cm_per_order:.2f}")
+    r2_c2.metric("Repeat Rate", f"{repeat_rate:.1f}%")
+    r2_c3.metric("On-Time %", f"{on_time_pct:.1f}%")
 
     st.divider()
 
@@ -1208,11 +1215,13 @@ with tab_inf:
     f_cm_po = ((df["var_margin"].sum() - fixed_store_cost) / f_orders) if f_orders else 0.0
     f_tot_cm = float(df["var_margin"].sum() - fixed_store_cost) if f_orders else 0.0
 
-    i1, i2, i3, i4 = st.columns(4)
-    i1.metric("Night Contribution Margin / Order", f"₹{n_cm_po:.2f}", f"vs ₹{d_cm_po:.2f} Day")
-    i2.metric("Profitable Night Stores", f"{profitable_stores} / {len(store_n_agg)}", f"Top: {top_store['store_id']} (+₹{top_store['cm_po']:.2f})")
-    i3.metric("Novelty Lift Decay (Wk 9 → Wk 16)", f"{w9_lift:+.1f}% → {w16_lift:+.2f}%", "Subsidy lift faded to zero")
-    i4.metric("Current Filter Margin / Order", f"₹{f_cm_po:.2f}", f"{f_orders:,} orders (₹{f_tot_cm:,.0f})")
+    ir1_1, ir1_2 = st.columns(2)
+    ir1_1.metric("Night Contribution Margin / Order", f"₹{n_cm_po:.2f}", f"vs ₹{d_cm_po:.2f} Day")
+    ir1_2.metric("Profitable Night Stores", f"{profitable_stores} / {len(store_n_agg)}", f"Top: {top_store['store_id']} (+₹{top_store['cm_po']:.2f})")
+
+    ir2_1, ir2_2 = st.columns(2)
+    ir2_1.metric("Novelty Lift Decay (Wk 9 → Wk 16)", f"{w9_lift:+.1f}% → {w16_lift:+.2f}%", "Subsidy lift faded to zero")
+    ir2_2.metric("Current Filter Margin / Order", f"₹{f_cm_po:.2f}", f"{f_orders:,} orders (₹{f_tot_cm:,.0f})")
 
     st.divider()
 
