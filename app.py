@@ -17,7 +17,7 @@ st.set_page_config(
 )
 
 if "dark_mode" not in st.session_state:
-    st.session_state.dark_mode = True
+    st.session_state.dark_mode = False
 
 is_dark = st.session_state.dark_mode
 
@@ -45,26 +45,106 @@ FORBIDDEN_SQL_RE = re.compile(r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|CREA
 
 
 def apply_theme_css(dark: bool) -> None:
-    """Inject clean Day (Light) or Night (Dark) CSS while keeping Streamlit toolbar options hidden."""
+    """Inject clean Day (Light-Gray) or Night (Dark) CSS while keeping Streamlit toolbar options hidden."""
     if dark:
         theme_css = """
         .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
-            background-color: #0E1117;
-            color: #F1F5F9;
+            background-color: #0E1117 !important;
+            color: #F1F5F9 !important;
         }
         [data-testid="stSidebar"], [data-testid="stSidebarContent"] {
-            background-color: #161B22;
-            color: #F1F5F9;
+            background-color: #161B22 !important;
+            border-right: 1px solid #30363D;
+            color: #F1F5F9 !important;
+        }
+        h1, h2, h3, h4,
+        [data-testid="stMarkdownContainer"] p,
+        [data-testid="stMarkdownContainer"] li,
+        [data-testid="stWidgetLabel"] p,
+        [data-testid="stSlider"] label,
+        label[data-baseweb="checkbox"] span,
+        label[data-baseweb="checkbox"] div {
+            color: #F1F5F9 !important;
+        }
+        [data-testid="stMarkdownContainer"] code {
+            background-color: #1E293B !important;
+            color: #F1F5F9 !important;
+        }
+        button[data-baseweb="tab"] p { color: #94A3B8 !important; }
+        button[data-baseweb="tab"][aria-selected="true"] p { color: #60A5FA !important; }
+        [data-baseweb="select"] > div,
+        [data-baseweb="input"] > div,
+        [data-testid="stChatInput"] textarea,
+        [data-testid="stChatInput"] > div {
+            background-color: #161B22 !important;
+            color: #F1F5F9 !important;
+            border-color: #334155 !important;
+        }
+        [data-baseweb="popover"] ul,
+        [data-baseweb="popover"] li,
+        ul[role="listbox"],
+        ul[role="listbox"] li {
+            background-color: #161B22 !important;
+            color: #F1F5F9 !important;
+        }
+        [data-testid="stBaseButton-pills"],
+        [data-testid="stBaseButton-segmented_control"],
+        [data-testid="stButtonGroup"] button,
+        [data-testid="stBaseButton-secondary"] {
+            background-color: #1E293B !important;
+            color: #E2E8F0 !important;
+            border: 1px solid #334155 !important;
+        }
+        [data-testid="stBaseButton-pills"] p,
+        [data-testid="stBaseButton-segmented_control"] p,
+        [data-testid="stButtonGroup"] button p,
+        [data-testid="stBaseButton-secondary"] p {
+            color: #E2E8F0 !important;
+        }
+        [data-testid="stBaseButton-pillsActive"],
+        [data-testid="stBaseButton-segmented_controlActive"],
+        [data-testid="stButtonGroup"] button[aria-checked="true"],
+        [data-testid="stButtonGroup"] button[aria-pressed="true"] {
+            background-color: #2563EB !important;
+            color: #FFFFFF !important;
+            border: 1px solid #3B82F6 !important;
+        }
+        [data-testid="stBaseButton-pillsActive"] p,
+        [data-testid="stBaseButton-segmented_controlActive"] p,
+        [data-testid="stButtonGroup"] button[aria-checked="true"] p,
+        [data-testid="stButtonGroup"] button[aria-pressed="true"] p {
+            color: #FFFFFF !important;
         }
         div[data-testid="stMetric"],
         div[data-testid="metric-container"] {
-            background-color: #161B22;
-            border: 1px solid #30363D;
+            background-color: #161B22 !important;
+            border: 1px solid #30363D !important;
             padding: 10px 14px;
             border-radius: 10px;
         }
-        div[data-testid="stMetricValue"] { font-size: 1.35rem; color: #F8FAFC; }
-        div[data-testid="stMetricLabel"] { font-size: 0.85rem; color: #CBD5E1; }
+        div[data-testid="stMetricValue"] { font-size: 1.35rem; color: #F8FAFC !important; }
+        div[data-testid="stMetricLabel"] p { font-size: 0.85rem; color: #CBD5E1 !important; }
+        [data-testid="stDataFrame"] {
+            filter: invert(0.91) hue-rotate(180deg);
+            border-radius: 8px;
+        }
+        [data-testid="stTable"] table,
+        [data-testid="stTable"] th,
+        [data-testid="stTable"] td {
+            background-color: #161B22 !important;
+            color: #F1F5F9 !important;
+            border-color: #30363D !important;
+        }
+        [data-testid="stChatMessage"] {
+            background-color: #161B22 !important;
+            border: 1px solid #30363D;
+            border-radius: 10px;
+        }
+        [data-testid="stSidebarCollapseButton"] svg,
+        [data-testid="stExpandSidebarButton"] svg {
+            fill: #F1F5F9 !important;
+            color: #F1F5F9 !important;
+        }
         """
     else:
         theme_css = """
@@ -84,7 +164,9 @@ def apply_theme_css(dark: bool) -> None:
         [data-testid="stMarkdownContainer"] p,
         [data-testid="stMarkdownContainer"] li,
         [data-testid="stWidgetLabel"] p,
-        [data-testid="stSlider"] label {
+        [data-testid="stSlider"] label,
+        label[data-baseweb="checkbox"] span,
+        label[data-baseweb="checkbox"] div {
             color: #0F172A !important;
         }
         [data-testid="stMarkdownContainer"] code {
@@ -93,27 +175,28 @@ def apply_theme_css(dark: bool) -> None:
             padding: 1px 5px;
             border-radius: 4px;
         }
-        button[data-baseweb="tab"] p {
-            color: #475569 !important;
-        }
-        button[data-baseweb="tab"][aria-selected="true"] p {
-            color: #2563EB !important;
-        }
-        [data-baseweb="select"] > div, [data-baseweb="input"] > div {
+        button[data-baseweb="tab"] p { color: #475569 !important; }
+        button[data-baseweb="tab"][aria-selected="true"] p { color: #2563EB !important; }
+        [data-baseweb="select"] > div,
+        [data-baseweb="input"] > div,
+        [data-testid="stChatInput"] textarea,
+        [data-testid="stChatInput"] > div {
             background-color: #F8FAFC !important;
             color: #0F172A !important;
             border-color: #CBD5E1 !important;
         }
         [data-testid="stBaseButton-pills"],
         [data-testid="stBaseButton-segmented_control"],
-        [data-testid="stButtonGroup"] button {
+        [data-testid="stButtonGroup"] button,
+        [data-testid="stBaseButton-secondary"] {
             background-color: #F1F5F9 !important;
             color: #1E293B !important;
             border: 1px solid #CBD5E1 !important;
         }
         [data-testid="stBaseButton-pills"] p,
         [data-testid="stBaseButton-segmented_control"] p,
-        [data-testid="stButtonGroup"] button p {
+        [data-testid="stButtonGroup"] button p,
+        [data-testid="stBaseButton-secondary"] p {
             color: #1E293B !important;
         }
         [data-testid="stBaseButton-pillsActive"],
@@ -144,12 +227,8 @@ def apply_theme_css(dark: bool) -> None:
             background-color: #DBEAFE !important;
             color: #1E40AF !important;
         }
-        div[data-testid="stMetricDelta"] * {
-            color: #1E40AF !important;
-        }
-        div[data-testid="stMetricDelta"] svg {
-            fill: #1E40AF !important;
-        }
+        div[data-testid="stMetricDelta"] * { color: #1E40AF !important; }
+        div[data-testid="stMetricDelta"] svg { fill: #1E40AF !important; }
         [data-testid="stTable"] table,
         [data-testid="stTable"] th,
         [data-testid="stTable"] td {
@@ -157,12 +236,35 @@ def apply_theme_css(dark: bool) -> None:
             color: #0F172A !important;
             border-color: #CBD5E1 !important;
         }
+        [data-testid="stChatMessage"] {
+            background-color: #F8FAFC !important;
+            border: 1px solid #CBD5E1;
+            border-radius: 10px;
+        }
         [data-testid="stSidebarCollapseButton"] svg,
         [data-testid="stExpandSidebarButton"] svg {
             fill: #0F172A !important;
             color: #0F172A !important;
         }
         """
+
+    toggle_css = """
+    label[data-baseweb="checkbox"] {
+        background-color: rgba(148, 163, 184, 0.22);
+        border: 1px solid rgba(100, 116, 139, 0.45);
+        padding: 6px 12px;
+        border-radius: 999px;
+    }
+    label[data-baseweb="checkbox"] > div:first-child {
+        background-color: #64748B !important;
+        border: 1px solid #475569 !important;
+    }
+    label[data-baseweb="checkbox"][aria-checked="true"] > div:first-child,
+    label[data-baseweb="checkbox"] input:checked + div {
+        background-color: #2563EB !important;
+        border-color: #2563EB !important;
+    }
+    """
 
     st.markdown(
         f"""
@@ -180,6 +282,7 @@ def apply_theme_css(dark: bool) -> None:
         .block-container {{ padding-top: 3.1rem; padding-bottom: 2rem; }}
         section[data-testid="stSidebar"] .block-container {{ padding-top: 1.5rem; }}
         {theme_css}
+        {toggle_css}
         </style>
         """,
         unsafe_allow_html=True,
