@@ -56,6 +56,7 @@ def apply_theme_css(dark: bool) -> None:
             background-color: #161B22;
             color: #F1F5F9;
         }
+        div[data-testid="stMetric"],
         div[data-testid="metric-container"] {
             background-color: #161B22;
             border: 1px solid #30363D;
@@ -79,8 +80,18 @@ def apply_theme_css(dark: bool) -> None:
             border-right: 1px solid #CBD5E1;
             color: #0F172A;
         }
-        h1, h2, h3, h4, p, label, [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] {
+        h1, h2, h3, h4,
+        [data-testid="stMarkdownContainer"] p,
+        [data-testid="stMarkdownContainer"] li,
+        [data-testid="stWidgetLabel"] p,
+        [data-testid="stSlider"] label {
             color: #0F172A !important;
+        }
+        [data-testid="stMarkdownContainer"] code {
+            background-color: #CBD5E1 !important;
+            color: #0F172A !important;
+            padding: 1px 5px;
+            border-radius: 4px;
         }
         button[data-baseweb="tab"] p {
             color: #475569 !important;
@@ -93,31 +104,59 @@ def apply_theme_css(dark: bool) -> None:
             color: #0F172A !important;
             border-color: #CBD5E1 !important;
         }
-        [data-testid="stSidebar"] button[kind="pills"],
-        [data-testid="stSidebar"] button[kind="segmented_control"] {
+        [data-testid="stBaseButton-pills"],
+        [data-testid="stBaseButton-segmented_control"],
+        [data-testid="stButtonGroup"] button {
             background-color: #F1F5F9 !important;
             color: #1E293B !important;
             border: 1px solid #CBD5E1 !important;
         }
-        [data-testid="stSidebar"] button[kind="pillsActive"],
-        [data-testid="stSidebar"] button[kind="segmented_controlActive"] {
+        [data-testid="stBaseButton-pills"] p,
+        [data-testid="stBaseButton-segmented_control"] p,
+        [data-testid="stButtonGroup"] button p {
+            color: #1E293B !important;
+        }
+        [data-testid="stBaseButton-pillsActive"],
+        [data-testid="stBaseButton-segmented_controlActive"],
+        [data-testid="stButtonGroup"] button[aria-checked="true"],
+        [data-testid="stButtonGroup"] button[aria-pressed="true"] {
             background-color: #2563EB !important;
             color: #FFFFFF !important;
             border: 1px solid #2563EB !important;
         }
-        [data-testid="stSidebar"] button[kind="pillsActive"] p,
-        [data-testid="stSidebar"] button[kind="segmented_controlActive"] p {
+        [data-testid="stBaseButton-pillsActive"] p,
+        [data-testid="stBaseButton-segmented_controlActive"] p,
+        [data-testid="stButtonGroup"] button[aria-checked="true"] p,
+        [data-testid="stButtonGroup"] button[aria-pressed="true"] p {
             color: #FFFFFF !important;
         }
+        div[data-testid="stMetric"],
         div[data-testid="metric-container"] {
-            background-color: #F8FAFC;
-            border: 1px solid #CBD5E1;
+            background-color: #F8FAFC !important;
+            border: 1px solid #CBD5E1 !important;
             box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
             padding: 10px 14px;
             border-radius: 10px;
         }
         div[data-testid="stMetricValue"] { font-size: 1.35rem; color: #0F172A !important; }
-        div[data-testid="stMetricLabel"] { font-size: 0.85rem; color: #475569 !important; }
+        div[data-testid="stMetricLabel"] p { font-size: 0.85rem; color: #475569 !important; }
+        div[data-testid="stMetricDelta"] {
+            background-color: #DBEAFE !important;
+            color: #1E40AF !important;
+        }
+        div[data-testid="stMetricDelta"] * {
+            color: #1E40AF !important;
+        }
+        div[data-testid="stMetricDelta"] svg {
+            fill: #1E40AF !important;
+        }
+        [data-testid="stTable"] table,
+        [data-testid="stTable"] th,
+        [data-testid="stTable"] td {
+            background-color: #F8FAFC !important;
+            color: #0F172A !important;
+            border-color: #CBD5E1 !important;
+        }
         """
 
     st.markdown(
@@ -1228,7 +1267,7 @@ with tab_inf:
             "Expected Outcome": "Improves daytime/late-evening On-Time % without idle rider cost",
         },
     ])
-    st.dataframe(action_df, use_container_width=True, hide_index=True)
+    st.table(action_df.set_index("Area"))
 
 # ==============================================================================
 # TAB 5: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
