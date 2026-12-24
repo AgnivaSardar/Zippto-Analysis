@@ -314,8 +314,15 @@ def style_fig(fig: go.Figure, height: int = 370, show_legend: bool = True) -> go
 
 @st.cache_data
 def load_data():
-    """Load cleaned delivered orders, stores, experiment assignments, and post-launch store-night spine."""
+    """Load cleaned delivered orders (memory-optimized), stores, experiment assignments, and store-night spine."""
     orders = pd.read_parquet("cleaned_data/orders_delivered.parquet")
+    for col in ["city", "store_id", "rider_id", "hour_band", "experiment_group", "promo_code", "date_ist"]:
+        orders[col] = orders[col].astype("category")
+    for col in ["hour_ist", "week_num", "promised_minutes"]:
+        orders[col] = orders[col].astype("int16")
+    for col in ["discount", "delivery_fee", "delivered_minutes", "rider_cost_per_order", "packaging_cost"]:
+        orders[col] = orders[col].astype("float32")
+
     stores = pd.read_csv("cleaned_data/stores.csv")
     exp = pd.read_csv("cleaned_data/experiment_assignment.csv")
 
@@ -325,8 +332,8 @@ def load_data():
     store_nights["night_store_cost"] = STORE_NIGHT_COST
 
     sn_agg = (
-        orders[orders["since_launch"] & orders["is_night"]]
-        .groupby(["store_id", "date_ist"], as_index=False)
+        orders.loc[orders["since_launch"] & orders["is_night"]]
+        .groupby(["store_id", "date_ist"], as_index=False, observed=True)
         .agg(
             night_orders=("order_id", "count"),
             night_gmv=("gmv", "sum"),
@@ -478,8 +485,11 @@ def format_ai_table_headers(res_df: pd.DataFrame) -> pd.DataFrame:
     return res_df.rename(columns=renamed)
 
 
-def run_ab_suite(orders_df: pd.DataFrame, exp_df: pd.DataFrame):
+@st.cache_data
+def run_ab_suite(_orders_df: pd.DataFrame, _exp_df: pd.DataFrame):
     """Compute randomisation checks, ITT experiment metrics with 95% CIs, weekly novelty lift, and daytime halo DiD."""
+    orders_df = _orders_df
+    exp_df = _exp_df
     grp_counts = exp_df["experiment_group"].value_counts()
     chi2_srm, p_srm = stats.chisquare([grp_counts["free_delivery"], grp_counts["control"]])
 
@@ -531,7 +541,7 @@ def run_ab_suite(orders_df: pd.DataFrame, exp_df: pd.DataFrame):
     ])
 
     wk = (
-        sl_night.groupby(["week_num", "experiment_group"], as_index=False)["order_id"]
+        sl_night.groupby(["week_num", "experiment_group"], as_index=False, observed=True)["order_id"]
         .count()
         .rename(columns={"order_id": "night_orders"})
     )
@@ -638,18 +648,18 @@ period_internal = "Since Launch (Weeks 9–16)" if period == "Since Launch" else
     "Pre-Launch (Weeks 1–8)" if period == "Pre-Launch" else "All 16 Weeks"
 )
 
-df = orders.copy()
+mask = (
+    orders["city"].isin(cities)
+    & orders["hour_band"].isin(hour_bands)
+    & orders["week_num"].isin(weeks)
+    & orders["experiment_group"].isin(exp_groups)
+)
 if period == "Since Launch":
-    df = df[df["since_launch"]]
+    mask &= orders["since_launch"]
 elif period == "Pre-Launch":
-    df = df[~df["since_launch"]]
+    mask &= ~orders["since_launch"]
 
-df = df[
-    df["city"].isin(cities)
-    & df["hour_band"].isin(hour_bands)
-    & df["week_num"].isin(weeks)
-    & df["experiment_group"].isin(exp_groups)
-]
+df = orders.loc[mask]
 
 st.sidebar.divider()
 st.sidebar.metric("Filtered Orders", f"{len(df):,}", f"of {len(orders):,} total")
@@ -740,7 +750,7 @@ with tab_overview:
 
         with col_r:
             st.subheader("Contribution Margin per Order by Hour Band")
-            hb = df.groupby("hour_band", as_index=False).agg(
+            hb = df.groupby("hour_band", as_index=False, observed=True).agg(
                 orders=("order_id", "count"),
                 var_margin_tot=("var_margin", "sum"),
             )
@@ -776,7 +786,7 @@ with tab_overview:
 
         with col_c1:
             st.subheader("Contribution Margin per Order by City")
-            by_city = df.groupby("city", as_index=False).agg(
+            by_city = df.groupby("city", as_index=False, observed=True).agg(
                 orders=("order_id", "count"),
                 gmv_tot=("gmv", "sum"),
                 var_margin_tot=("var_margin", "sum"),
@@ -836,7 +846,7 @@ with tab_overview:
             st.plotly_chart(fig_donut, use_container_width=True)
 
         st.subheader("Contribution Margin Heatmap (City × Hour Band)")
-        hm = df.groupby(["city", "hour_band"], as_index=False).agg(
+        hm = df.groupby(["city", "hour_band"], as_index=False, observed=True).agg(
             orders=("order_id", "count"),
             var_margin_tot=("var_margin", "sum"),
         )
@@ -902,7 +912,7 @@ with tab_overview:
         drill_city = st.selectbox("City", sorted(df["city"].unique()))
         store_df = (
             df[df["city"] == drill_city]
-            .groupby("store_id", as_index=False)
+            .groupby("store_id", as_index=False, observed=True)
             .agg(
                 orders=("order_id", "count"),
                 gmv_tot=("gmv", "sum"),
@@ -1088,12 +1098,12 @@ with tab_forecast:
 
     if fc_mode == "By City (All Night Orders)":
         wk_city = (
-            sl_night.groupby(["city", "week_num"], as_index=False)["order_id"]
+            sl_night.groupby(["city", "week_num"], as_index=False, observed=True)["order_id"]
             .count()
             .rename(columns={"order_id": "night_orders"})
         )
         f_rows = []
-        for city, grp in wk_city.groupby("city"):
+        for city, grp in wk_city.groupby("city", observed=True):
             x = grp["week_num"].values.astype(float)
             y = grp["night_orders"].values.astype(float)
             res = stats.linregress(x, y)
@@ -1211,12 +1221,12 @@ with tab_forecast:
         st.dataframe(pi_tbl, use_container_width=True, hide_index=True)
     else:
         wk_exp = (
-            sl_night.groupby(["experiment_group", "week_num"], as_index=False)["order_id"]
+            sl_night.groupby(["experiment_group", "week_num"], as_index=False, observed=True)["order_id"]
             .count()
             .rename(columns={"order_id": "night_orders"})
         )
         f_exp_rows = []
-        for grp_name, grp in wk_exp.groupby("experiment_group"):
+        for grp_name, grp in wk_exp.groupby("experiment_group", observed=True):
             res = stats.linregress(grp["week_num"].values.astype(float), grp["night_orders"].values.astype(float))
             for w in [17, 18, 19, 20]:
                 f_exp_rows.append({
@@ -1267,45 +1277,72 @@ with tab_forecast:
 # ==============================================================================
 # TAB 4: KEY INFERENCES (DATA-DRIVEN SYNTHESIS)
 # ==============================================================================
-with tab_inf:
-    st.subheader("Key Analytical Inferences")
+@st.cache_data
+def compute_inference_metrics(_orders_df: pd.DataFrame, _store_nights: pd.DataFrame):
+    """Compute post-launch unit economics and operational benchmarks once for Key Inferences."""
+    sl_all = _orders_df.loc[_orders_df["since_launch"]]
+    sl_n = sl_all.loc[sl_all["is_night"]]
+    sl_d = sl_all.loc[~sl_all["is_night"]]
 
-    sl_all = orders[orders["since_launch"]]
-    sl_n = sl_all[sl_all["is_night"]]
-    sl_d = sl_all[~sl_all["is_night"]]
-
-    total_n_store_cost = float(store_nights["night_store_cost"].sum())
+    total_n_store_cost = float(_store_nights["night_store_cost"].sum())
     n_tot_cm = float(sl_n["var_margin"].sum() - total_n_store_cost)
     n_cm_po = n_tot_cm / len(sl_n)
     d_tot_cm = float(sl_d["var_margin"].sum())
     d_cm_po = d_tot_cm / len(sl_d)
 
-    # City-level & Store-level dynamic calculations
-    city_sc = store_nights.groupby("city")["night_store_cost"].sum()
-    city_n = sl_n.groupby("city", as_index=False).agg(orders=("order_id", "count"), var_tot=("var_margin", "sum"))
+    city_sc = _store_nights.groupby("city", observed=True)["night_store_cost"].sum()
+    city_n = sl_n.groupby("city", as_index=False, observed=True).agg(orders=("order_id", "count"), var_tot=("var_margin", "sum"))
     city_n["store_cost"] = city_n["city"].map(city_sc)
     city_n["total_cm"] = city_n["var_tot"] - city_n["store_cost"]
     city_n["cm_po"] = city_n["total_cm"] / city_n["orders"]
     city_n = city_n.sort_values("cm_po")
+
+    store_n_agg = _store_nights.groupby(["store_id", "city"], as_index=False, observed=True).agg(
+        orders=("night_orders", "sum"), total_cm=("night_cm", "sum")
+    )
+    store_n_agg["cm_po"] = store_n_agg["total_cm"] / store_n_agg["orders"]
+
+    hb_n = sl_n.groupby("hour_band", as_index=False, observed=True).agg(orders=("order_id", "count"), var_tot=("var_margin", "sum"))
+    hb_n["cm_po"] = (hb_n["var_tot"] - (total_n_store_cost / 4.0)) / hb_n["orders"]
+    hb_n = hb_n.sort_values("cm_po", ascending=False)
+
+    return {
+        "n_orders": len(sl_n),
+        "n_var_po": float(sl_n["var_margin"].mean()),
+        "n_store_po": total_n_store_cost / len(sl_n),
+        "n_tot_cm": n_tot_cm,
+        "n_cm_po": n_cm_po,
+        "d_tot_cm": d_tot_cm,
+        "d_cm_po": d_cm_po,
+        "city_n": city_n,
+        "store_n_agg": store_n_agg,
+        "hb_n": hb_n,
+        "n_repeat": float(100.0 * (sl_n.groupby("customer_id")["order_id"].count() >= 2).mean()),
+        "n_ontime": float(100.0 * sl_n["on_time"].mean()),
+        "d_ontime": float(100.0 * sl_d["on_time"].mean()),
+        "n_refund": float(100.0 * sl_n["refund_amt"].sum() / sl_n["gmv"].sum()),
+        "d_refund": float(100.0 * sl_d["refund_amt"].sum() / sl_d["gmv"].sum()),
+    }
+
+
+with tab_inf:
+    st.subheader("Key Analytical Inferences")
+
+    inf = compute_inference_metrics(orders, store_nights)
+    n_tot_cm, n_cm_po = inf["n_tot_cm"], inf["n_cm_po"]
+    d_tot_cm, d_cm_po = inf["d_tot_cm"], inf["d_cm_po"]
+    city_n = inf["city_n"]
     worst_city = city_n.iloc[0]
     best_city = city_n.iloc[-1]
     hyd_gur_loss_share = 100.0 * city_n[city_n["city"].isin(["Hyderabad", "Gurugram"])]["total_cm"].sum() / n_tot_cm
 
-    store_n_agg = store_nights.groupby(["store_id", "city"], as_index=False).agg(
-        orders=("night_orders", "sum"), total_cm=("night_cm", "sum")
-    )
-    store_n_agg["cm_po"] = store_n_agg["total_cm"] / store_n_agg["orders"]
+    store_n_agg = inf["store_n_agg"]
     profitable_stores = int((store_n_agg["total_cm"] > 0).sum())
     top_store = store_n_agg.sort_values("total_cm", ascending=False).iloc[0]
 
-    # Hour-level dynamic calculations
-    hb_n = sl_n.groupby("hour_band", as_index=False).agg(orders=("order_id", "count"), var_tot=("var_margin", "sum"))
-    hb_n["cm_po"] = (hb_n["var_tot"] - (total_n_store_cost / 4.0)) / hb_n["orders"]
-    hb_n = hb_n.sort_values("cm_po", ascending=False)
-    best_hb = hb_n.iloc[0]
-    worst_hb = hb_n.iloc[-1]
+    best_hb = inf["hb_n"].iloc[0]
+    worst_hb = inf["hb_n"].iloc[-1]
 
-    # Experiment & Halo dynamic calculations
     ab_inf = run_ab_suite(orders, exp)
     itt_tbl = ab_inf["itt"].set_index("Metric")
     wk_inf = ab_inf["weekly"]
@@ -1333,8 +1370,8 @@ with tab_inf:
         st.markdown("#### 1. Unit Economics & Footprint Inferences")
         st.markdown(
             f"""
-            - **Night operations currently burn cash:** Post-launch night orders earn **₹{n_cm_po:.2f}/order** (**₹{n_tot_cm:,.0f}** total loss across {len(sl_n):,} orders), compared to **+₹{d_cm_po:.2f}/order** (**+₹{d_tot_cm:,.0f}**) during the day.
-            - **Fixed store overhead + high rider pay drive the deficit:** Night variable margin (**₹{sl_n['var_margin'].mean():.2f}/order** after ₹58 rider & ₹7 packaging) is overwhelmed by **₹{total_n_store_cost / len(sl_n):.2f}/order** in allocated night dark-store cost (`₹2,060,800` across 16 stores × 56 nights).
+            - **Night operations currently burn cash:** Post-launch night orders earn **₹{n_cm_po:.2f}/order** (**₹{n_tot_cm:,.0f}** total loss across {inf['n_orders']:,} orders), compared to **+₹{d_cm_po:.2f}/order** (**+₹{d_tot_cm:,.0f}**) during the day.
+            - **Fixed store overhead + high rider pay drive the deficit:** Night variable margin (**₹{inf['n_var_po']:.2f}/order** after ₹58 rider & ₹7 packaging) is overwhelmed by **₹{inf['n_store_po']:.2f}/order** in allocated night dark-store cost (`₹2,060,800` across 16 stores × 56 nights).
             - **Losses concentrate heavily in low-density cities:** **{worst_city['city']}** loses **₹{worst_city['cm_po']:.2f}/order**, and together Hyderabad and Gurugram drive **{hyd_gur_loss_share:.1f}%** of all night losses. **{best_city['city']}** is near break-even at **₹{best_city['cm_po']:.2f}/order**.
             - **Demand drops sharply after 1 AM:** Only **{best_hb['hour_band']}** is profitable (**+₹{best_hb['cm_po']:.2f}/order**), while **{worst_hb['hour_band']}** loses **₹{worst_hb['cm_po']:.2f}/order**.
             """
@@ -1348,7 +1385,7 @@ with tab_inf:
             - **Waiving delivery fees destroyed unit margin:** Variable margin per assigned user fell **{itt_tbl.loc['Night Variable Margin per Assigned User (₹)', 'Lift (%)']:.2f}%** (`₹{itt_tbl.loc['Night Variable Margin per Assigned User (₹)', 'Control']:.2f}` → `₹{itt_tbl.loc['Night Variable Margin per Assigned User (₹)', 'Free Delivery']:.2f}`).
             - **100% novelty decay over 8 weeks:** Lift collapsed from **+{w9_lift:.2f}% in Week 9** to **{w16_lift:+.2f}% in Week 16**.
             - **No daytime habit halo:** Daytime order change showed Difference-in-Differences = **{halo_row['Difference-in-Differences']:+.4f}** orders/user (`p = {halo_row['p-value']:.4f}`, statistically insignificant).
-            - **High repeat rate & operational contrast:** Night repeat rate is **{100.0 * (sl_n.groupby('customer_id')['order_id'].count() >= 2).mean():.2f}%**, On-Time % is higher at night (**{100.0 * sl_n['on_time'].mean():.2f}%** vs **{100.0 * sl_d['on_time'].mean():.2f}%** day), but refund rate is also higher (**{100.0 * sl_n['refund_amt'].sum() / sl_n['gmv'].sum():.2f}%** vs **{100.0 * sl_d['refund_amt'].sum() / sl_d['gmv'].sum():.2f}%**).
+            - **High repeat rate & operational contrast:** Night repeat rate is **{inf['n_repeat']:.2f}%**, On-Time % is higher at night (**{inf['n_ontime']:.2f}%** vs **{inf['d_ontime']:.2f}%** day), but refund rate is also higher (**{inf['n_refund']:.2f}%** vs **{inf['d_refund']:.2f}%**).
             """
         )
 
