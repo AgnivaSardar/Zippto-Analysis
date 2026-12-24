@@ -5,7 +5,7 @@ import time
 import duckdb
 import numpy as np
 import pandas as pd
-import plotly.express as px
+import plotly.graph_objects as go
 from scipy import stats
 import streamlit as st
 from google import genai
@@ -47,8 +47,35 @@ ALL_BANDS = ["00:00-01:00", "01:00-02:00", "02:00-03:00", "03:00-04:00", "06:00-
 NIGHT_BANDS = ["00:00-01:00", "01:00-02:00", "02:00-03:00", "03:00-04:00"]
 DAY_BANDS = ["06:00-22:00", "22:00-24:00"]
 STORE_NIGHT_COST = 2300.0
+PROFIT_COLOR = "#059669"
+LOSS_COLOR = "#DC2626"
+PRIMARY_BLUE = "#2563EB"
+SLATE_GRAY = "#64748B"
+CITY_COLORS = {
+    "Bengaluru": "#2563EB",
+    "Mumbai": "#0891B2",
+    "Gurugram": "#D97706",
+    "Hyderabad": "#7C3AED",
+}
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
 FORBIDDEN_SQL_RE = re.compile(r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|CREATE|REPLACE|ATTACH|COPY)\b", re.IGNORECASE)
+
+
+def style_fig(fig: go.Figure, height: int = 370, show_legend: bool = True) -> go.Figure:
+    """Apply consistent, modern white-canvas styling across all Plotly charts."""
+    fig.update_layout(
+        template="plotly_white",
+        height=height,
+        font=dict(family="Inter, Segoe UI, sans-serif", size=12, color="#0F172A"),
+        margin=dict(t=36, b=24, l=12, r=16),
+        showlegend=show_legend,
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1.0, title_text=""),
+        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="rgba(0,0,0,0)",
+    )
+    fig.update_xaxes(showgrid=False, linecolor="#CBD5E1", tickfont=dict(color="#334155"))
+    fig.update_yaxes(gridcolor="#E2E8F0", gridwidth=1, zerolinecolor="#94A3B8", tickfont=dict(color="#334155"))
+    return fig
 
 
 @st.cache_data
@@ -403,7 +430,40 @@ with tab_overview:
         store_cost_per_band = n_night_stores * (len(post_weeks) * 7) * (STORE_NIGHT_COST / 4.0) * exp_share
 
         with col_l:
-            st.subheader("Orders & Contribution Margin by Hour Band")
+            st.subheader("Unit Economics Build-Up per Order")
+            merch_gm_po = 0.22 * (df["gmv"] - df["discount"]).mean()
+            deliv_fee_po = df["delivery_fee"].mean()
+            rider_po = df["rider_cost_per_order"].mean()
+            pack_po = df["packaging_cost"].mean()
+            store_po = fixed_store_cost / total_orders
+
+            fig_wf = go.Figure(go.Waterfall(
+                orientation="v",
+                measure=["relative", "relative", "relative", "relative", "relative", "total"],
+                x=["Goods Margin (22%)", "Delivery Fee", "Rider Cost", "Packaging Cost", "Night Store Cost", "Contribution Margin"],
+                y=[merch_gm_po, deliv_fee_po, -rider_po, -pack_po, -store_po, 0],
+                text=[
+                    f"+₹{merch_gm_po:.1f}",
+                    f"+₹{deliv_fee_po:.1f}",
+                    f"-₹{rider_po:.1f}",
+                    f"-₹{pack_po:.1f}",
+                    f"-₹{store_po:.1f}",
+                    f"₹{cm_per_order:.1f}",
+                ],
+                textposition="outside",
+                connector=dict(line=dict(color="#CBD5E1", width=1.5, dash="dot")),
+                increasing=dict(marker=dict(color=PROFIT_COLOR)),
+                decreasing=dict(marker=dict(color=LOSS_COLOR)),
+                totals=dict(marker=dict(color=PROFIT_COLOR if cm_per_order >= 0 else LOSS_COLOR)),
+            ))
+            fig_wf.add_hline(y=0, line_dash="dash", line_color="#64748B", line_width=1)
+            y_vals = [0, merch_gm_po, merch_gm_po + deliv_fee_po, cm_per_order]
+            fig_wf.update_yaxes(range=[min(y_vals) - 25, max(y_vals) + 28], title_text="₹ per Order")
+            style_fig(fig_wf, height=370, show_legend=False)
+            st.plotly_chart(fig_wf, use_container_width=True)
+
+        with col_r:
+            st.subheader("Contribution Margin per Order by Hour Band")
             hb = df.groupby("hour_band", as_index=False).agg(
                 orders=("order_id", "count"),
                 var_margin_tot=("var_margin", "sum"),
@@ -412,24 +472,33 @@ with tab_overview:
             hb["cm_per_order"] = (hb["var_margin_tot"] - hb["store_cost"]) / hb["orders"]
             hb["hour_band"] = pd.Categorical(hb["hour_band"], categories=ALL_BANDS, ordered=True)
             hb = hb.sort_values("hour_band")
+            hb_colors = [PROFIT_COLOR if v >= 0 else LOSS_COLOR for v in hb["cm_per_order"]]
 
-            fig_hb = px.bar(
-                hb,
-                x="hour_band",
-                y="orders",
-                color="cm_per_order",
-                color_continuous_scale="RdYlGn",
-                color_continuous_midpoint=0,
-                text=hb["cm_per_order"].map(lambda x: f"₹{x:.1f}"),
-                labels={"hour_band": "Hour Band (IST)", "orders": "Orders", "cm_per_order": "Contribution Margin / Order (₹)"},
+            fig_hb = go.Figure(go.Bar(
+                x=hb["hour_band"].astype(str),
+                y=hb["cm_per_order"],
+                marker_color=hb_colors,
+                text=[f"₹{v:.1f}" for v in hb["cm_per_order"]],
+                textposition="outside",
+                cliponaxis=False,
+                customdata=np.stack([hb["orders"], hb["var_margin_tot"] - hb["store_cost"]], axis=-1),
+                hovertemplate="<b>%{x}</b><br>CM / Order: ₹%{y:.2f}<br>Orders: %{customdata[0]:,}<br>Total CM: ₹%{customdata[1]:,.0f}<extra></extra>",
+            ))
+            fig_hb.add_hline(y=0, line_dash="dash", line_color="#64748B", line_width=1)
+            hb_min, hb_max = hb["cm_per_order"].min(), hb["cm_per_order"].max()
+            hb_span = max(abs(hb_max - hb_min), 30.0)
+            fig_hb.update_yaxes(
+                range=[min(0.0, hb_min) - 0.22 * hb_span, max(0.0, hb_max) + 0.22 * hb_span],
+                title_text="Contribution Margin per Order (₹)",
             )
-            fig_hb.update_traces(textposition="outside", cliponaxis=False)
-            fig_hb.update_layout(height=360, margin=dict(t=30, b=20))
+            style_fig(fig_hb, height=370, show_legend=False)
             st.plotly_chart(fig_hb, use_container_width=True)
 
-        with col_r:
+        col_c1, col_c2 = st.columns(2)
+        city_stores = stores.groupby("city")["night_enabled"].sum()
+
+        with col_c1:
             st.subheader("Contribution Margin per Order by City")
-            city_stores = stores.groupby("city")["night_enabled"].sum()
             by_city = df.groupby("city", as_index=False).agg(
                 orders=("order_id", "count"),
                 var_margin_tot=("var_margin", "sum"),
@@ -443,29 +512,59 @@ with tab_overview:
             )
             by_city["cm_per_order"] = (by_city["var_margin_tot"] - by_city["store_cost"]) / by_city["orders"]
             by_city = by_city.sort_values("cm_per_order")
+            city_colors = [PROFIT_COLOR if v >= 0 else LOSS_COLOR for v in by_city["cm_per_order"]]
 
             min_v, max_v = by_city["cm_per_order"].min(), by_city["cm_per_order"].max()
             span = max(abs(max_v - min_v), 25.0)
             x_min = min(0.0, min_v) - 0.35 * span
-            x_max = max(0.0, max_v) + 0.30 * span
+            x_max = max(0.0, max_v) + 0.32 * span
 
-            fig_city = px.bar(
-                by_city,
-                x="cm_per_order",
-                y="city",
+            fig_city = go.Figure(go.Bar(
+                x=by_city["cm_per_order"],
+                y=by_city["city"],
                 orientation="h",
-                color="cm_per_order",
-                color_continuous_scale="RdYlGn",
-                color_continuous_midpoint=0,
-                text=by_city["cm_per_order"].map(lambda x: f"₹{x:.2f}"),
-                labels={"cm_per_order": "Contribution Margin per Order (₹)", "city": ""},
-            )
-            fig_city.update_traces(textposition="auto", cliponaxis=False)
-            fig_city.update_coloraxes(showscale=False)
-            fig_city.update_xaxes(range=[x_min, x_max])
+                marker_color=city_colors,
+                text=[f"₹{v:.2f}" for v in by_city["cm_per_order"]],
+                textposition="auto",
+                cliponaxis=False,
+                customdata=by_city["orders"],
+                hovertemplate="<b>%{y}</b><br>CM / Order: ₹%{x:.2f}<br>Orders: %{customdata:,}<extra></extra>",
+            ))
+            fig_city.add_vline(x=0, line_dash="dash", line_color="#64748B", line_width=1)
+            fig_city.update_xaxes(range=[x_min, x_max], title_text="Contribution Margin per Order (₹)")
             fig_city.update_yaxes(automargin=True)
-            fig_city.update_layout(height=360, margin=dict(t=30, b=20, l=10, r=20), showlegend=False)
+            style_fig(fig_city, height=350, show_legend=False)
             st.plotly_chart(fig_city, use_container_width=True)
+
+        with col_c2:
+            st.subheader("Contribution Margin Heatmap (City × Hour Band)")
+            hm = df.groupby(["city", "hour_band"], as_index=False).agg(
+                orders=("order_id", "count"),
+                var_margin_tot=("var_margin", "sum"),
+            )
+            hm["store_cost"] = np.where(
+                hm["hour_band"].isin(NIGHT_BANDS),
+                hm["city"].map(city_stores) * (len(post_weeks) * 7) * (STORE_NIGHT_COST / 4.0) * exp_share,
+                0.0,
+            )
+            hm["cm_per_order"] = (hm["var_margin_tot"] - hm["store_cost"]) / hm["orders"]
+            active_bands = [b for b in ALL_BANDS if b in hm["hour_band"].unique()]
+            hm_piv = hm.pivot(index="city", columns="hour_band", values="cm_per_order").reindex(columns=active_bands)
+
+            fig_hm = go.Figure(go.Heatmap(
+                z=hm_piv.values,
+                x=list(hm_piv.columns),
+                y=list(hm_piv.index),
+                colorscale=[[0.0, "#DC2626"], [0.45, "#FCA5A5"], [0.5, "#F8FAFC"], [0.55, "#6EE7B7"], [1.0, "#059669"]],
+                zmid=0,
+                text=np.where(np.isnan(hm_piv.values), "", np.vectorize(lambda v: f"₹{v:.0f}")(np.nan_to_num(hm_piv.values))),
+                texttemplate="%{text}",
+                textfont=dict(size=11, color="#0F172A"),
+                hovertemplate="<b>%{y} · %{x}</b><br>CM / Order: ₹%{z:.2f}<extra></extra>",
+                colorbar=dict(title="₹ / Ord", thickness=12),
+            ))
+            style_fig(fig_hm, height=350, show_legend=False)
+            st.plotly_chart(fig_hm, use_container_width=True)
 
         st.subheader("Unit Economics Margin Waterfall")
         wf = df.groupby("is_night", as_index=False).agg(
@@ -508,6 +607,7 @@ with tab_overview:
             .groupby("store_id", as_index=False)
             .agg(
                 orders=("order_id", "count"),
+                gmv_tot=("gmv", "sum"),
                 aov=("gmv", "mean"),
                 on_time_pct=("on_time", lambda s: 100.0 * s.mean()),
                 var_margin_tot=("var_margin", "sum"),
@@ -519,6 +619,34 @@ with tab_overview:
         store_df["store_cost"] = np.where(store_df["night_enabled"], per_store_night_cost, 0.0)
         store_df["cm_per_order"] = (store_df["var_margin_tot"] - store_df["store_cost"]) / store_df["orders"]
         store_df = store_df.sort_values("cm_per_order", ascending=False)
+
+        fig_store = go.Figure()
+        for enabled, label, col in [(True, "Night-Enabled Store", PRIMARY_BLUE), (False, "Day-Only Store", SLATE_GRAY)]:
+            sub_s = store_df[store_df["night_enabled"] == enabled]
+            if len(sub_s):
+                fig_store.add_trace(go.Scatter(
+                    x=sub_s["orders"],
+                    y=sub_s["cm_per_order"],
+                    mode="markers+text",
+                    name=label,
+                    text=sub_s["store_id"],
+                    textposition="top center",
+                    marker=dict(
+                        size=np.clip(sub_s["gmv_tot"] / sub_s["gmv_tot"].max() * 30, 12, 34),
+                        color=col,
+                        line=dict(color="white", width=1.5),
+                        opacity=0.9,
+                    ),
+                    customdata=np.stack([sub_s["aov"], sub_s["on_time_pct"]], axis=-1),
+                    hovertemplate="<b>%{text}</b><br>Orders: %{x:,}<br>CM / Order: ₹%{y:.2f}<br>AOV: ₹%{customdata[0]:.2f}<br>On-Time: %{customdata[1]:.1f}%<extra></extra>",
+                ))
+        fig_store.add_hline(y=0, line_dash="dash", line_color=LOSS_COLOR, line_width=1.2)
+        s_min, s_max = store_df["cm_per_order"].min(), store_df["cm_per_order"].max()
+        s_span = max(abs(s_max - s_min), 20.0)
+        fig_store.update_xaxes(title_text="Orders", range=[store_df["orders"].min() * 0.85, store_df["orders"].max() * 1.12])
+        fig_store.update_yaxes(title_text="Contribution Margin per Order (₹)", range=[min(0.0, s_min) - 0.25 * s_span, max(0.0, s_max) + 0.25 * s_span])
+        style_fig(fig_store, height=340, show_legend=True)
+        st.plotly_chart(fig_store, use_container_width=True)
 
         store_disp = store_df[[
             "store_id", "night_enabled", "orders", "aov", "on_time_pct", "var_margin_po", "store_cost", "cm_per_order"
@@ -556,54 +684,76 @@ with tab_exp:
     wk_df = ab["weekly"]
     with col_n1:
         st.subheader("Weekly Night Orders per Assigned User")
-        wk_long = wk_df.melt(
-            id_vars="week_num",
-            value_vars=["control", "free_delivery"],
-            var_name="Experiment Group",
-            value_name="Night Orders per User",
-        )
-        fig_n1 = px.line(
-            wk_long,
-            x="week_num",
-            y="Night Orders per User",
-            color="Experiment Group",
-            markers=True,
-            color_discrete_map={"free_delivery": "#2563EB", "control": "#94A3B8"},
-            labels={"week_num": "Week Number"},
-        )
-        fig_n1.update_layout(height=340, margin=dict(t=20, b=20))
+        fig_n1 = go.Figure()
+        fig_n1.add_trace(go.Scatter(
+            x=wk_df["week_num"],
+            y=wk_df["free_delivery"],
+            mode="lines+markers",
+            name="Free Delivery",
+            line=dict(color=PRIMARY_BLUE, width=3),
+            marker=dict(size=8),
+            hovertemplate="Week %{x}: %{y:.4f}<extra>Free Delivery</extra>",
+        ))
+        fig_n1.add_trace(go.Scatter(
+            x=wk_df["week_num"],
+            y=wk_df["control"],
+            mode="lines+markers",
+            name="Control",
+            line=dict(color=SLATE_GRAY, width=2.5, dash="dash"),
+            marker=dict(size=7),
+            hovertemplate="Week %{x}: %{y:.4f}<extra>Control</extra>",
+        ))
+        fig_n1.update_layout(hovermode="x unified")
+        fig_n1.update_xaxes(title_text="Week Number", dtick=1)
+        fig_n1.update_yaxes(title_text="Night Orders per Assigned User", range=[0.06, 0.12])
+        style_fig(fig_n1, height=360, show_legend=True)
         st.plotly_chart(fig_n1, use_container_width=True)
 
     with col_n2:
         st.subheader("Weekly Lift % (Novelty Decay)")
-        fig_n2 = px.bar(
-            wk_df,
-            x="week_num",
-            y="lift_pct",
-            text=wk_df["lift_pct"].map(lambda x: f"{x:+.1f}%"),
-            color="lift_pct",
-            color_continuous_scale="RdYlGn",
-            color_continuous_midpoint=0,
-            labels={"week_num": "Week Number", "lift_pct": "Lift vs Control (%)"},
-        )
-        fig_n2.update_traces(textposition="outside", cliponaxis=False)
-        fig_n2.update_coloraxes(showscale=False)
-        fig_n2.update_yaxes(range=[-8, 46])
-        fig_n2.update_layout(height=340, margin=dict(t=20, b=20), showlegend=False)
+        lift_colors = [PRIMARY_BLUE if v > 5 else (LOSS_COLOR if v <= 0 else "#60A5FA") for v in wk_df["lift_pct"]]
+        fig_n2 = go.Figure()
+        fig_n2.add_trace(go.Bar(
+            x=wk_df["week_num"],
+            y=wk_df["lift_pct"],
+            name="Weekly Lift %",
+            marker_color=lift_colors,
+            text=[f"{v:+.1f}%" for v in wk_df["lift_pct"]],
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="Week %{x}<br>Lift vs Control: %{y:+.2f}%<extra></extra>",
+        ))
+        slope_l, int_l, _, _, _ = stats.linregress(wk_df["week_num"], wk_df["lift_pct"])
+        fig_n2.add_trace(go.Scatter(
+            x=wk_df["week_num"],
+            y=int_l + slope_l * wk_df["week_num"],
+            mode="lines",
+            name="Decay Trend",
+            line=dict(color="#0F172A", width=2, dash="dot"),
+        ))
+        fig_n2.add_hline(y=0, line_dash="dash", line_color="#64748B", line_width=1)
+        fig_n2.update_xaxes(title_text="Week Number", dtick=1)
+        fig_n2.update_yaxes(title_text="Lift vs Control (%)", range=[-8, 45])
+        style_fig(fig_n2, height=360, show_legend=True)
         st.plotly_chart(fig_n2, use_container_width=True)
 
     st.subheader("Daytime Halo Effect (Difference-in-Differences)")
-    fig_halo = px.bar(
-        ab["halo_plot"],
-        x="Experiment Group",
-        y="Daytime Orders per User",
-        color="Period",
-        barmode="group",
-        text=ab["halo_plot"]["Daytime Orders per User"].map(lambda x: f"{x:.3f}"),
-        color_discrete_map={"Pre-Launch (Weeks 1–8)": "#94A3B8", "Post-Launch (Weeks 9–16)": "#2563EB"},
-    )
-    fig_halo.update_traces(textposition="outside", cliponaxis=False)
-    fig_halo.update_layout(height=320, margin=dict(t=20, b=20))
+    halo_p = ab["halo_plot"]
+    fig_halo = go.Figure()
+    for period_name, col in [("Pre-Launch (Weeks 1–8)", "#94A3B8"), ("Post-Launch (Weeks 9–16)", PRIMARY_BLUE)]:
+        sub_h = halo_p[halo_p["Period"] == period_name]
+        fig_halo.add_trace(go.Bar(
+            x=sub_h["Experiment Group"],
+            y=sub_h["Daytime Orders per User"],
+            name=period_name,
+            marker_color=col,
+            text=[f"{v:.3f}" for v in sub_h["Daytime Orders per User"]],
+            textposition="outside",
+            cliponaxis=False,
+        ))
+    fig_halo.update_layout(barmode="group")
+    fig_halo.update_yaxes(title_text="Daytime Orders per User", range=[0, 4.1])
+    style_fig(fig_halo, height=330, show_legend=True)
     st.plotly_chart(fig_halo, use_container_width=True)
     st.dataframe(ab["halo_summary"], use_container_width=True, hide_index=True)
 
@@ -646,20 +796,78 @@ with tab_forecast:
 
         wk_city["type"] = "Actual"
         fc_df = pd.DataFrame(f_rows)
-        combined = pd.concat([wk_city, fc_df[["city", "week_num", "night_orders", "type"]]], ignore_index=True)
 
-        fig_fc = px.line(
-            combined,
-            x="week_num",
-            y="night_orders",
-            color="city",
-            line_dash="type",
-            markers=True,
-            labels={"week_num": "Week Number", "night_orders": "Night Orders", "city": "City", "type": "Series"},
-        )
-        fig_fc.add_vline(x=16.5, line_dash="dot", line_color="#64748B", annotation_text="Forecast Start")
-        fig_fc.update_layout(height=380, margin=dict(t=20, b=20))
-        st.plotly_chart(fig_fc, use_container_width=True)
+        col_fc1, col_fc2 = st.columns(2)
+        with col_fc1:
+            st.markdown("**City-Level Night Demand (Actual vs Forecast)**")
+            fig_fc = go.Figure()
+            for city_name in sorted(wk_city["city"].unique()):
+                act = wk_city[wk_city["city"] == city_name].sort_values("week_num")
+                fct = fc_df[fc_df["city"] == city_name].sort_values("week_num")
+                col = CITY_COLORS.get(city_name, PRIMARY_BLUE)
+                fig_fc.add_trace(go.Scatter(
+                    x=act["week_num"], y=act["night_orders"],
+                    mode="lines+markers", name=city_name,
+                    line=dict(color=col, width=2.5), marker=dict(size=6),
+                ))
+                bridge_x = [act["week_num"].iloc[-1]] + fct["week_num"].tolist()
+                bridge_y = [act["night_orders"].iloc[-1]] + fct["night_orders"].tolist()
+                fig_fc.add_trace(go.Scatter(
+                    x=bridge_x, y=bridge_y,
+                    mode="lines+markers", name=f"{city_name} (Forecast)",
+                    showlegend=False,
+                    line=dict(color=col, width=2.5, dash="dash"),
+                    marker=dict(size=6, symbol="diamond"),
+                ))
+            fig_fc.add_vline(x=16.5, line_dash="dot", line_color=SLATE_GRAY, annotation_text="Forecast")
+            fig_fc.update_layout(hovermode="x unified")
+            fig_fc.update_xaxes(title_text="Week Number", dtick=2)
+            fig_fc.update_yaxes(title_text="Night Orders")
+            style_fig(fig_fc, height=380, show_legend=True)
+            st.plotly_chart(fig_fc, use_container_width=True)
+
+        with col_fc2:
+            st.markdown("**Total Night Demand & 95% Prediction Interval**")
+            tot_act = wk_city.groupby("week_num", as_index=False)["night_orders"].sum().sort_values("week_num")
+            x_tot = tot_act["week_num"].values.astype(float)
+            y_tot = tot_act["night_orders"].values.astype(float)
+            res_tot = stats.linregress(x_tot, y_tot)
+            s_err_t = np.sqrt(np.sum((y_tot - (res_tot.intercept + res_tot.slope * x_tot)) ** 2) / max(len(x_tot) - 2, 1))
+            t_crit_t = stats.t.ppf(0.975, df=max(len(x_tot) - 2, 1))
+            sxx_t = np.sum((x_tot - np.mean(x_tot)) ** 2)
+            f_wks = np.array([17.0, 18.0, 19.0, 20.0])
+            f_preds = res_tot.intercept + res_tot.slope * f_wks
+            f_pis = t_crit_t * s_err_t * np.sqrt(1.0 + 1.0 / len(x_tot) + ((f_wks - np.mean(x_tot)) ** 2) / sxx_t)
+
+            fig_tot = go.Figure()
+            fig_tot.add_trace(go.Scatter(
+                x=np.concatenate([[x_tot[-1]], f_wks]),
+                y=np.concatenate([[y_tot[-1]], f_preds + f_pis]),
+                mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip",
+            ))
+            fig_tot.add_trace(go.Scatter(
+                x=np.concatenate([[x_tot[-1]], f_wks]),
+                y=np.concatenate([[y_tot[-1]], np.maximum(0, f_preds - f_pis)]),
+                mode="lines", line=dict(width=0), fill="tonexty",
+                fillcolor="rgba(37, 99, 235, 0.14)", name="95% Prediction Band",
+            ))
+            fig_tot.add_trace(go.Scatter(
+                x=x_tot, y=y_tot, mode="lines+markers", name="Actual Total",
+                line=dict(color="#0F172A", width=3), marker=dict(size=7),
+            ))
+            fig_tot.add_trace(go.Scatter(
+                x=np.concatenate([[x_tot[-1]], f_wks]),
+                y=np.concatenate([[y_tot[-1]], f_preds]),
+                mode="lines+markers", name="Linear Forecast",
+                line=dict(color=PRIMARY_BLUE, width=2.8, dash="dash"),
+                marker=dict(size=7, symbol="diamond"),
+            ))
+            fig_tot.add_vline(x=16.5, line_dash="dot", line_color=SLATE_GRAY, annotation_text="Forecast")
+            fig_tot.update_layout(hovermode="x unified")
+            fig_tot.update_xaxes(title_text="Week Number", dtick=2)
+            fig_tot.update_yaxes(title_text="Total Night Orders")
+            style_fig(fig_tot, height=380, show_legend=True)
+            st.plotly_chart(fig_tot, use_container_width=True)
 
         st.markdown("**Forecasted Weekly Night Orders**")
         fc_pivot = fc_df.pivot(index="week_num", columns="city", values="night_orders")
@@ -693,18 +901,29 @@ with tab_forecast:
                 })
         wk_exp["type"] = "Actual"
         fc_exp_df = pd.DataFrame(f_exp_rows)
-        comb_exp = pd.concat([wk_exp, fc_exp_df], ignore_index=True)
-        fig_fc_exp = px.line(
-            comb_exp,
-            x="week_num",
-            y="night_orders",
-            color="experiment_group",
-            line_dash="type",
-            markers=True,
-            labels={"week_num": "Week Number", "night_orders": "Night Orders", "experiment_group": "Experiment Group", "type": "Series"},
-        )
-        fig_fc_exp.add_vline(x=16.5, line_dash="dot", line_color="#64748B", annotation_text="Forecast Start")
-        fig_fc_exp.update_layout(height=380, margin=dict(t=20, b=20))
+
+        fig_fc_exp = go.Figure()
+        for grp_key, label, col in [("free_delivery", "Free Delivery", PRIMARY_BLUE), ("control", "Control", SLATE_GRAY)]:
+            act = wk_exp[wk_exp["experiment_group"] == grp_key].sort_values("week_num")
+            fct = fc_exp_df[fc_exp_df["experiment_group"] == grp_key].sort_values("week_num")
+            fig_fc_exp.add_trace(go.Scatter(
+                x=act["week_num"], y=act["night_orders"],
+                mode="lines+markers", name=label,
+                line=dict(color=col, width=3), marker=dict(size=7),
+            ))
+            fig_fc_exp.add_trace(go.Scatter(
+                x=[act["week_num"].iloc[-1]] + fct["week_num"].tolist(),
+                y=[act["night_orders"].iloc[-1]] + fct["night_orders"].tolist(),
+                mode="lines+markers", name=f"{label} (Forecast)",
+                showlegend=False,
+                line=dict(color=col, width=2.5, dash="dash"),
+                marker=dict(size=7, symbol="diamond"),
+            ))
+        fig_fc_exp.add_vline(x=16.5, line_dash="dot", line_color=SLATE_GRAY, annotation_text="Forecast")
+        fig_fc_exp.update_layout(hovermode="x unified")
+        fig_fc_exp.update_xaxes(title_text="Week Number", dtick=1)
+        fig_fc_exp.update_yaxes(title_text="Night Orders")
+        style_fig(fig_fc_exp, height=380, show_legend=True)
         st.plotly_chart(fig_fc_exp, use_container_width=True)
 
         exp_piv = fc_exp_df.pivot(index="week_num", columns="experiment_group", values="night_orders")
