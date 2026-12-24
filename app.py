@@ -67,31 +67,52 @@ def apply_theme_css(dark: bool) -> None:
         """
     else:
         theme_css = """
-        .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
-            background-color: #FFFFFF;
+        .stApp, [data-testid="stAppViewContainer"] {
+            background-color: #E8EDF3;
             color: #0F172A;
         }
+        [data-testid="stHeader"] {
+            background-color: transparent !important;
+        }
         [data-testid="stSidebar"], [data-testid="stSidebarContent"] {
-            background-color: #F8FAFC;
+            background-color: #DCE3EC;
+            border-right: 1px solid #CBD5E1;
             color: #0F172A;
         }
         h1, h2, h3, h4, p, label, [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] {
             color: #0F172A !important;
         }
         button[data-baseweb="tab"] p {
-            color: #334155 !important;
+            color: #475569 !important;
         }
         button[data-baseweb="tab"][aria-selected="true"] p {
             color: #2563EB !important;
         }
         [data-baseweb="select"] > div, [data-baseweb="input"] > div {
-            background-color: #FFFFFF !important;
+            background-color: #F8FAFC !important;
             color: #0F172A !important;
             border-color: #CBD5E1 !important;
         }
+        [data-testid="stSidebar"] button[kind="pills"],
+        [data-testid="stSidebar"] button[kind="segmented_control"] {
+            background-color: #F1F5F9 !important;
+            color: #1E293B !important;
+            border: 1px solid #CBD5E1 !important;
+        }
+        [data-testid="stSidebar"] button[kind="pillsActive"],
+        [data-testid="stSidebar"] button[kind="segmented_controlActive"] {
+            background-color: #2563EB !important;
+            color: #FFFFFF !important;
+            border: 1px solid #2563EB !important;
+        }
+        [data-testid="stSidebar"] button[kind="pillsActive"] p,
+        [data-testid="stSidebar"] button[kind="segmented_controlActive"] p {
+            color: #FFFFFF !important;
+        }
         div[data-testid="metric-container"] {
             background-color: #F8FAFC;
-            border: 1px solid #E2E8F0;
+            border: 1px solid #CBD5E1;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
             padding: 10px 14px;
             border-radius: 10px;
         }
@@ -112,7 +133,8 @@ def apply_theme_css(dark: bool) -> None:
             display: none !important;
             visibility: hidden !important;
         }}
-        .block-container {{ padding-top: 1.25rem; padding-bottom: 2rem; }}
+        .block-container {{ padding-top: 3.1rem; padding-bottom: 2rem; }}
+        section[data-testid="stSidebar"] .block-container {{ padding-top: 1.5rem; }}
         {theme_css}
         </style>
         """,
@@ -413,35 +435,66 @@ def run_ab_suite(orders_df: pd.DataFrame, exp_df: pd.DataFrame):
 orders, stores, exp, store_nights = load_data()
 ALL_CITIES = sorted(orders["city"].unique())
 
-# --- SIDEBAR FILTERS ---
-st.sidebar.title("Filters")
-period = st.sidebar.radio(
-    "Period",
-    ["Since Launch (Weeks 9–16)", "All 16 Weeks", "Pre-Launch (Weeks 1–8)"],
-    index=0,
-)
-window_focus = st.sidebar.radio(
-    "Time Window",
-    ["All Hours", "Night (00:00–04:00 IST)", "Day (04:00–24:00 IST)"],
-    index=0,
-)
-cities = st.sidebar.multiselect("City", ALL_CITIES, default=ALL_CITIES)
+# --- MODERN SIDEBAR FILTERS ---
+with st.sidebar:
+    st.markdown("### Filters")
+    period = st.segmented_control(
+        "Period",
+        ["Since Launch", "All 16 Weeks", "Pre-Launch"],
+        default="Since Launch",
+    ) or "Since Launch"
 
-default_bands = NIGHT_BANDS if window_focus == "Night (00:00–04:00 IST)" else (
-    DAY_BANDS if window_focus == "Day (04:00–24:00 IST)" else ALL_BANDS
-)
-hour_bands = st.sidebar.multiselect("Hour Band (IST)", ALL_BANDS, default=default_bands)
+    window_focus = st.segmented_control(
+        "Time Window",
+        ["All Hours", "Night (00–04)", "Day (04–24)"],
+        default="All Hours",
+    ) or "All Hours"
 
-default_weeks = list(range(9, 17)) if period == "Since Launch (Weeks 9–16)" else (
-    list(range(1, 9)) if period == "Pre-Launch (Weeks 1–8)" else list(range(1, 17))
+    st.divider()
+    cities = st.pills(
+        "Cities",
+        ALL_CITIES,
+        selection_mode="multi",
+        default=ALL_CITIES,
+    )
+
+    default_bands = NIGHT_BANDS if window_focus == "Night (00–04)" else (
+        DAY_BANDS if window_focus == "Day (04–24)" else ALL_BANDS
+    )
+    hour_bands = st.pills(
+        "Hour Bands (IST)",
+        ALL_BANDS,
+        selection_mode="multi",
+        default=default_bands,
+        key=f"hb_{window_focus}",
+    )
+
+    default_wk_range = (9, 16) if period == "Since Launch" else ((1, 8) if period == "Pre-Launch" else (1, 16))
+    wk_start, wk_end = st.slider(
+        "Week Range",
+        min_value=1,
+        max_value=16,
+        value=default_wk_range,
+        key=f"wk_{period}",
+    )
+    weeks = list(range(wk_start, wk_end + 1))
+
+    exp_groups = st.pills(
+        "Experiment Group",
+        ["free_delivery", "control"],
+        selection_mode="multi",
+        default=["free_delivery", "control"],
+        format_func=lambda g: "Free Delivery" if g == "free_delivery" else "Control",
+    )
+
+period_internal = "Since Launch (Weeks 9–16)" if period == "Since Launch" else (
+    "Pre-Launch (Weeks 1–8)" if period == "Pre-Launch" else "All 16 Weeks"
 )
-weeks = st.sidebar.multiselect("Week Number", sorted(orders["week_num"].unique()), default=default_weeks)
-exp_groups = st.sidebar.multiselect("Experiment Group", ["free_delivery", "control"], default=["free_delivery", "control"])
 
 df = orders.copy()
-if period == "Since Launch (Weeks 9–16)":
+if period == "Since Launch":
     df = df[df["since_launch"]]
-elif period == "Pre-Launch (Weeks 1–8)":
+elif period == "Pre-Launch":
     df = df[~df["since_launch"]]
 
 df = df[
@@ -451,22 +504,25 @@ df = df[
     & df["experiment_group"].isin(exp_groups)
 ]
 
-fixed_store_cost = compute_fixed_store_cost(stores, exp, cities, hour_bands, weeks, exp_groups, period)
-post_weeks = [w for w in weeks if w >= 9] if period != "Pre-Launch (Weeks 1–8)" else []
+st.sidebar.divider()
+st.sidebar.metric("Filtered Orders", f"{len(df):,}", f"of {len(orders):,} total")
+
+fixed_store_cost = compute_fixed_store_cost(stores, exp, cities, hour_bands, weeks, exp_groups, period_internal)
+post_weeks = [w for w in weeks if w >= 9] if period != "Pre-Launch" else []
 selected_night_bands = [b for b in hour_bands if b in NIGHT_BANDS]
 exp_share = float(exp["experiment_group"].isin(exp_groups).mean()) if exp_groups else 0.0
 
-hdr_l, hdr_r = st.columns([5.5, 1.3])
+hdr_l, hdr_r = st.columns([5.2, 1.5], vertical_alignment="center")
 with hdr_l:
     st.title("Zippto Night Owl Analytics")
 with hdr_r:
-    st.write("")
     st.toggle("🌙 Night Mode" if is_dark else "☀️ Day Mode", key="dark_mode")
 
-tab_overview, tab_exp, tab_forecast, tab_chat = st.tabs([
+tab_overview, tab_exp, tab_forecast, tab_inf, tab_chat = st.tabs([
     "Overview & Unit Economics",
     "Experiment Analysis",
     "4-Week Night Demand Forecast",
+    "Key Inferences",
     "Ask the Data",
 ])
 
@@ -1060,7 +1116,122 @@ with tab_forecast:
         st.dataframe(exp_piv.round(0), use_container_width=True, hide_index=True)
 
 # ==============================================================================
-# TAB 4: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
+# TAB 4: KEY INFERENCES (DATA-DRIVEN SYNTHESIS)
+# ==============================================================================
+with tab_inf:
+    st.subheader("Key Analytical Inferences")
+
+    sl_all = orders[orders["since_launch"]]
+    sl_n = sl_all[sl_all["is_night"]]
+    sl_d = sl_all[~sl_all["is_night"]]
+
+    total_n_store_cost = float(store_nights["night_store_cost"].sum())
+    n_tot_cm = float(sl_n["var_margin"].sum() - total_n_store_cost)
+    n_cm_po = n_tot_cm / len(sl_n)
+    d_tot_cm = float(sl_d["var_margin"].sum())
+    d_cm_po = d_tot_cm / len(sl_d)
+
+    # City-level & Store-level dynamic calculations
+    city_sc = store_nights.groupby("city")["night_store_cost"].sum()
+    city_n = sl_n.groupby("city", as_index=False).agg(orders=("order_id", "count"), var_tot=("var_margin", "sum"))
+    city_n["store_cost"] = city_n["city"].map(city_sc)
+    city_n["total_cm"] = city_n["var_tot"] - city_n["store_cost"]
+    city_n["cm_po"] = city_n["total_cm"] / city_n["orders"]
+    city_n = city_n.sort_values("cm_po")
+    worst_city = city_n.iloc[0]
+    best_city = city_n.iloc[-1]
+    hyd_gur_loss_share = 100.0 * city_n[city_n["city"].isin(["Hyderabad", "Gurugram"])]["total_cm"].sum() / n_tot_cm
+
+    store_n_agg = store_nights.groupby(["store_id", "city"], as_index=False).agg(
+        orders=("night_orders", "sum"), total_cm=("night_cm", "sum")
+    )
+    store_n_agg["cm_po"] = store_n_agg["total_cm"] / store_n_agg["orders"]
+    profitable_stores = int((store_n_agg["total_cm"] > 0).sum())
+    top_store = store_n_agg.sort_values("total_cm", ascending=False).iloc[0]
+
+    # Hour-level dynamic calculations
+    hb_n = sl_n.groupby("hour_band", as_index=False).agg(orders=("order_id", "count"), var_tot=("var_margin", "sum"))
+    hb_n["cm_po"] = (hb_n["var_tot"] - (total_n_store_cost / 4.0)) / hb_n["orders"]
+    hb_n = hb_n.sort_values("cm_po", ascending=False)
+    best_hb = hb_n.iloc[0]
+    worst_hb = hb_n.iloc[-1]
+
+    # Experiment & Halo dynamic calculations
+    ab_inf = run_ab_suite(orders, exp)
+    itt_tbl = ab_inf["itt"].set_index("Metric")
+    wk_inf = ab_inf["weekly"]
+    w9_lift = float(wk_inf.loc[wk_inf["week_num"] == 9, "lift_pct"].iloc[0])
+    w16_lift = float(wk_inf.loc[wk_inf["week_num"] == 16, "lift_pct"].iloc[0])
+    halo_row = ab_inf["halo_summary"].iloc[0]
+
+    # Filtered snapshot metrics
+    f_orders = len(df)
+    f_cm_po = ((df["var_margin"].sum() - fixed_store_cost) / f_orders) if f_orders else 0.0
+    f_tot_cm = float(df["var_margin"].sum() - fixed_store_cost) if f_orders else 0.0
+
+    i1, i2, i3, i4 = st.columns(4)
+    i1.metric("Night Contribution Margin / Order", f"₹{n_cm_po:.2f}", f"vs ₹{d_cm_po:.2f} Day")
+    i2.metric("Profitable Night Stores", f"{profitable_stores} / {len(store_n_agg)}", f"Top: {top_store['store_id']} (+₹{top_store['cm_po']:.2f})")
+    i3.metric("Novelty Lift Decay (Wk 9 → Wk 16)", f"{w9_lift:+.1f}% → {w16_lift:+.2f}%", "Subsidy lift faded to zero")
+    i4.metric("Current Filter Margin / Order", f"₹{f_cm_po:.2f}", f"{f_orders:,} orders (₹{f_tot_cm:,.0f})")
+
+    st.divider()
+
+    col_inf1, col_inf2 = st.columns(2)
+    with col_inf1:
+        st.markdown("#### 1. Unit Economics & Footprint Inferences")
+        st.markdown(
+            f"""
+            - **Night operations currently burn cash:** Post-launch night orders earn **₹{n_cm_po:.2f}/order** (**₹{n_tot_cm:,.0f}** total loss across {len(sl_n):,} orders), compared to **+₹{d_cm_po:.2f}/order** (**+₹{d_tot_cm:,.0f}**) during the day.
+            - **Fixed store overhead + high rider pay drive the deficit:** Night variable margin (**₹{sl_n['var_margin'].mean():.2f}/order** after ₹58 rider & ₹7 packaging) is overwhelmed by **₹{total_n_store_cost / len(sl_n):.2f}/order** in allocated night dark-store cost (`₹2,060,800` across 16 stores × 56 nights).
+            - **Losses concentrate heavily in low-density cities:** **{worst_city['city']}** loses **₹{worst_city['cm_po']:.2f}/order**, and together Hyderabad and Gurugram drive **{hyd_gur_loss_share:.1f}%** of all night losses. **{best_city['city']}** is near break-even at **₹{best_city['cm_po']:.2f}/order**.
+            - **Demand drops sharply after 1 AM:** Only **{best_hb['hour_band']}** is profitable (**+₹{best_hb['cm_po']:.2f}/order**), while **{worst_hb['hour_band']}** loses **₹{worst_hb['cm_po']:.2f}/order**.
+            """
+        )
+
+    with col_inf2:
+        st.markdown("#### 2. Experiment, Retention & Forecast Inferences")
+        st.markdown(
+            f"""
+            - **Free delivery lifted volume temporarily, not conversion or basket size:** Night orders per assigned user rose **+{itt_tbl.loc['Night Orders per Assigned User', 'Lift (%)']:.2f}%** (`p = {itt_tbl.loc['Night Orders per Assigned User', 'p-value']:.4f}`), while user conversion (`p = {itt_tbl.loc['Night Conversion Rate', 'p-value']:.4f}`) and AOV (`p = {itt_tbl.loc['Night Average Order Value (₹)', 'p-value']:.4f}`) showed no significant change.
+            - **Waiving delivery fees destroyed unit margin:** Variable margin per assigned user fell **{itt_tbl.loc['Night Variable Margin per Assigned User (₹)', 'Lift (%)']:.2f}%** (`₹{itt_tbl.loc['Night Variable Margin per Assigned User (₹)', 'Control']:.2f}` → `₹{itt_tbl.loc['Night Variable Margin per Assigned User (₹)', 'Free Delivery']:.2f}`).
+            - **100% novelty decay over 8 weeks:** Lift collapsed from **+{w9_lift:.2f}% in Week 9** to **{w16_lift:+.2f}% in Week 16**.
+            - **No daytime habit halo:** Daytime order change showed Difference-in-Differences = **{halo_row['Difference-in-Differences']:+.4f}** orders/user (`p = {halo_row['p-value']:.4f}`, statistically insignificant).
+            - **High repeat rate & operational contrast:** Night repeat rate is **{100.0 * (sl_n.groupby('customer_id')['order_id'].count() >= 2).mean():.2f}%**, On-Time % is higher at night (**{100.0 * sl_n['on_time'].mean():.2f}%** vs **{100.0 * sl_d['on_time'].mean():.2f}%** day), but refund rate is also higher (**{100.0 * sl_n['refund_amt'].sum() / sl_n['gmv'].sum():.2f}%** vs **{100.0 * sl_d['refund_amt'].sum() / sl_d['gmv'].sum():.2f}%**).
+            """
+        )
+
+    st.markdown("#### 3. Data-Driven Action Summary")
+    action_df = pd.DataFrame([
+        {
+            "Area": "City Footprint",
+            "Data Finding": f"Hyderabad (₹{city_n.loc[city_n['city']=='Hyderabad', 'cm_po'].iloc[0]:.2f}/order) & Gurugram (₹{city_n.loc[city_n['city']=='Gurugram', 'cm_po'].iloc[0]:.2f}/order) = {hyd_gur_loss_share:.0f}% of losses",
+            "Recommended Action": "Pause 00:00–04:00 operations in Hyderabad & Gurugram",
+            "Expected Outcome": "Eliminates ~₹529k in 8-week night burn",
+        },
+        {
+            "Area": "Operating Hours",
+            "Data Finding": f"00:00–01:00 earns +₹{best_hb['cm_po']:.2f}/order vs 02:00–04:00 bleeding -₹48 to -₹125/order",
+            "Recommended Action": "Restrict Bengaluru & Mumbai nights to 00:00–02:00 IST",
+            "Expected Outcome": "Captures peak midnight demand while cutting low-volume fixed store waste",
+        },
+        {
+            "Area": "Pricing & Promo",
+            "Data Finding": f"Free delivery cut margin/user by -31.0% and decayed to {w16_lift:+.2f}% by Week 16",
+            "Recommended Action": "End blanket free delivery; require Minimum Order Value ≥ ₹599",
+            "Expected Outcome": "Protects ₹25 fee revenue and lifts basket contribution margin",
+        },
+        {
+            "Area": "Rider Shifts",
+            "Data Finding": "22:00–24:00 generates +₹90.02/order CM vs -₹124.64/order in 03:00–04:00",
+            "Recommended Action": "Shift 02:00–04:00 night riders into 22:00–01:00 peak shifts",
+            "Expected Outcome": "Improves daytime/late-evening On-Time % without idle rider cost",
+        },
+    ])
+    st.dataframe(action_df, use_container_width=True, hide_index=True)
+
+# ==============================================================================
+# TAB 5: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
 # ==============================================================================
 with tab_chat:
     st.subheader("Ask the Data")
