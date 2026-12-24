@@ -545,7 +545,7 @@ def run_ab_suite(_orders_df: pd.DataFrame, _exp_df: pd.DataFrame):
         .count()
         .rename(columns={"order_id": "night_orders"})
     )
-    wk["assigned_users"] = wk["experiment_group"].map(grp_counts)
+    wk["assigned_users"] = wk["experiment_group"].map(grp_counts).astype(float)
     wk["orders_per_user"] = wk["night_orders"] / wk["assigned_users"]
     wk_piv = wk.pivot(index="week_num", columns="experiment_group", values="orders_per_user").reset_index()
     wk_piv["lift_pct"] = 100.0 * (wk_piv["free_delivery"] - wk_piv["control"]) / wk_piv["control"]
@@ -792,7 +792,7 @@ with tab_overview:
                 var_margin_tot=("var_margin", "sum"),
             )
             by_city["store_cost"] = (
-                by_city["city"].map(city_stores)
+                by_city["city"].map(city_stores).astype(float)
                 * (len(post_weeks) * 7)
                 * (STORE_NIGHT_COST / 4.0)
                 * len(selected_night_bands)
@@ -852,7 +852,7 @@ with tab_overview:
         )
         hm["store_cost"] = np.where(
             hm["hour_band"].isin(NIGHT_BANDS),
-            hm["city"].map(city_stores) * (len(post_weeks) * 7) * (STORE_NIGHT_COST / 4.0) * exp_share,
+            hm["city"].map(city_stores).astype(float) * (len(post_weeks) * 7) * (STORE_NIGHT_COST / 4.0) * exp_share,
             0.0,
         )
         hm["cm_per_order"] = (hm["var_margin_tot"] - hm["store_cost"]) / hm["orders"]
@@ -1292,7 +1292,7 @@ def compute_inference_metrics(_orders_df: pd.DataFrame, _store_nights: pd.DataFr
 
     city_sc = _store_nights.groupby("city", observed=True)["night_store_cost"].sum()
     city_n = sl_n.groupby("city", as_index=False, observed=True).agg(orders=("order_id", "count"), var_tot=("var_margin", "sum"))
-    city_n["store_cost"] = city_n["city"].map(city_sc)
+    city_n["store_cost"] = city_n["city"].map(city_sc).astype(float)
     city_n["total_cm"] = city_n["var_tot"] - city_n["store_cost"]
     city_n["cm_po"] = city_n["total_cm"] / city_n["orders"]
     city_n = city_n.sort_values("cm_po")
