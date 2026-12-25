@@ -811,6 +811,12 @@ with st.sidebar:
         default="All Hours",
     ) or "All Hours"
 
+    chart_mode = st.segmented_control(
+        "Chart View",
+        ["2D", "3D"],
+        default="2D",
+    ) or "2D"
+
     st.divider()
     cities = st.pills(
         "Cities",
@@ -1116,14 +1122,7 @@ with tab_overview:
                 f"Top {'two hubs' if len(donut_df) > 1 else 'hub'} capture {top2_share:.1f}% of net sales."
             )
 
-        hm_hdr_l, hm_hdr_r = st.columns([3.8, 1.8], vertical_alignment="center")
-        with hm_hdr_l:
-            st.subheader("3D Contribution Margin Landscape (City × Hour Band)")
-        with hm_hdr_r:
-            landscape_view = st.segmented_control(
-                "View", ["3D Margin Surface", "2D Heatmap Grid"],
-                default="3D Margin Surface", label_visibility="collapsed",
-            ) or "3D Margin Surface"
+        st.subheader("Contribution Margin Landscape (City × Hour Band)")
 
         hm = df.groupby(["city", "hour_band"], as_index=False, observed=True).agg(
             orders=("order_id", "count"),
@@ -1138,7 +1137,7 @@ with tab_overview:
         active_bands = [b for b in ALL_BANDS if b in hm["hour_band"].unique()]
         hm_piv = hm.pivot(index="city", columns="hour_band", values="cm_per_order").reindex(columns=active_bands)
 
-        if landscape_view == "3D Margin Surface":
+        if chart_mode == "3D":
             fig_3d = go.Figure()
             x_idx = np.arange(len(hm_piv.columns))
             y_idx = np.arange(len(hm_piv.index))
@@ -1198,8 +1197,8 @@ with tab_overview:
         hm_best = hm.sort_values("cm_per_order", ascending=False).iloc[0]
         hm_worst = hm.sort_values("cm_per_order", ascending=True).iloc[0]
         render_gist(
-            f"Drag to rotate the 3D surface: daytime ridges rise above the ₹0 break-even plane (peaking at ₹{hm_best['cm_per_order']:.0f}/order in {hm_best['city']} {hm_best['hour_band']}), "
-            f"while post-01:00 IST valleys plunge below ₹0 across all cities—deepest in {hm_worst['city']} {hm_worst['hour_band']} (₹{hm_worst['cm_per_order']:.0f}/order)."
+            f"Daytime windows remain uniformly profitable (peaking at ₹{hm_best['cm_per_order']:.0f}/order in {hm_best['city']} {hm_best['hour_band']}), "
+            f"whereas losses intensify after 01:00 IST across every city—bottoming out at ₹{hm_worst['cm_per_order']:.0f}/order in {hm_worst['city']} {hm_worst['hour_band']}."
         )
 
         st.subheader("Unit Economics Margin Waterfall")
@@ -1294,41 +1293,63 @@ with tab_overview:
         store_ord = store_df.sort_values("cm_per_order", ascending=True)
         col_s1, col_s2 = st.columns(2)
         with col_s1:
-            st.markdown("**3D Store Operations Matrix (Orders × On-Time % × CM/Order)**")
-            fig_s_ord = go.Figure()
-            for enabled, label, col in [(True, "Night-Enabled", PRIMARY_BLUE), (False, "Day-Only", ACCENT_CYAN)]:
-                sub_s = store_ord[store_ord["night_enabled"] == enabled]
-                if len(sub_s):
-                    stem_x, stem_y, stem_z = [], [], []
-                    for _, sr in sub_s.iterrows():
-                        stem_x.extend([sr["orders"], sr["orders"], None])
-                        stem_y.extend([sr["on_time_pct"], sr["on_time_pct"], None])
-                        stem_z.extend([0.0, sr["cm_per_order"], None])
-                    fig_s_ord.add_trace(go.Scatter3d(
-                        x=stem_x, y=stem_y, z=stem_z, mode="lines",
-                        line=dict(color=col, width=2), opacity=0.45, showlegend=False, hoverinfo="skip",
-                    ))
-                    max_gmv = max(float(store_ord["gmv_tot"].max()), 1.0)
-                    sz = np.clip(10 + 14 * (sub_s["gmv_tot"] / max_gmv), 9, 24)
-                    fig_s_ord.add_trace(go.Scatter3d(
-                        x=sub_s["orders"], y=sub_s["on_time_pct"], z=sub_s["cm_per_order"],
-                        mode="markers+text",
-                        name=label,
-                        text=sub_s["store_id"],
-                        textposition="top center",
-                        textfont=dict(size=9.5, color=TEXT_COLOR),
-                        marker=dict(size=sz, color=col, line=dict(color=TEXT_COLOR, width=1.2)),
-                        customdata=np.stack([sub_s["aov"], sub_s["gmv_tot"] / 1e6], axis=-1),
-                        hovertemplate="<b>%{text}</b><br>Orders: %{x:,}<br>On-Time: %{y:.1f}%<br>CM / Order: ₹%{z:.2f}<br>AOV: ₹%{customdata[0]:.2f} · GMV: ₹%{customdata[1]:.2f}M<extra></extra>",
-                    ))
-            style_3d_fig(fig_s_ord, "Orders", "On-Time %", "CM / Order (₹)", height=390, eye=dict(x=1.55, y=-1.50, z=0.95))
+            if chart_mode == "3D":
+                st.markdown("**Store Operations Matrix (Orders × On-Time % × CM/Order)**")
+                fig_s_ord = go.Figure()
+                for enabled, label, col in [(True, "Night-Enabled", PRIMARY_BLUE), (False, "Day-Only", ACCENT_CYAN)]:
+                    sub_s = store_ord[store_ord["night_enabled"] == enabled]
+                    if len(sub_s):
+                        stem_x, stem_y, stem_z = [], [], []
+                        for _, sr in sub_s.iterrows():
+                            stem_x.extend([sr["orders"], sr["orders"], None])
+                            stem_y.extend([sr["on_time_pct"], sr["on_time_pct"], None])
+                            stem_z.extend([0.0, sr["cm_per_order"], None])
+                        fig_s_ord.add_trace(go.Scatter3d(
+                            x=stem_x, y=stem_y, z=stem_z, mode="lines",
+                            line=dict(color=col, width=2), opacity=0.45, showlegend=False, hoverinfo="skip",
+                        ))
+                        max_gmv = max(float(store_ord["gmv_tot"].max()), 1.0)
+                        sz = np.clip(10 + 14 * (sub_s["gmv_tot"] / max_gmv), 9, 24)
+                        fig_s_ord.add_trace(go.Scatter3d(
+                            x=sub_s["orders"], y=sub_s["on_time_pct"], z=sub_s["cm_per_order"],
+                            mode="markers+text",
+                            name=label,
+                            text=sub_s["store_id"],
+                            textposition="top center",
+                            textfont=dict(size=9.5, color=TEXT_COLOR),
+                            marker=dict(size=sz, color=col, line=dict(color=TEXT_COLOR, width=1.2)),
+                            customdata=np.stack([sub_s["aov"], sub_s["gmv_tot"] / 1e6], axis=-1),
+                            hovertemplate="<b>%{text}</b><br>Orders: %{x:,}<br>On-Time: %{y:.1f}%<br>CM / Order: ₹%{z:.2f}<br>AOV: ₹%{customdata[0]:.2f} · GMV: ₹%{customdata[1]:.2f}M<extra></extra>",
+                        ))
+                style_3d_fig(fig_s_ord, "Orders", "On-Time %", "CM / Order (₹)", height=390, eye=dict(x=1.55, y=-1.50, z=0.95))
+            else:
+                st.markdown("**Orders by Store (Night-Enabled vs Day-Only)**")
+                fig_s_ord = go.Figure()
+                for enabled, label, col in [(True, "Night-Enabled", PRIMARY_BLUE), (False, "Day-Only", SLATE_GRAY)]:
+                    sub_s = store_ord[store_ord["night_enabled"] == enabled]
+                    if len(sub_s):
+                        fig_s_ord.add_trace(go.Bar(
+                            x=sub_s["orders"],
+                            y=sub_s["store_id"],
+                            orientation="h",
+                            name=label,
+                            marker_color=col,
+                            text=[f"{v:,}" for v in sub_s["orders"]],
+                            textposition="auto",
+                            textfont=dict(color="#F8FAFC", size=11),
+                            hovertemplate="<b>%{y}</b><br>Orders: %{x:,}<extra></extra>",
+                        ))
+                fig_s_ord.update_layout(barmode="stack")
+                fig_s_ord.update_xaxes(title_text="Orders", range=[0, max(store_ord["orders"].max() * 1.15, 10)])
+                fig_s_ord.update_yaxes(categoryorder="array", categoryarray=store_ord["store_id"].tolist(), automargin=True)
+                style_fig(fig_s_ord, height=340, show_legend=True)
             st.plotly_chart(fig_s_ord, use_container_width=True)
             ne_ord = store_df.loc[store_df["night_enabled"] == True, "orders"]
             do_ord = store_df.loc[store_df["night_enabled"] == False, "orders"]
             if len(ne_ord) and len(do_ord):
                 render_gist(
-                    f"In {drill_city}, night-enabled hubs cluster at higher scale ({ne_ord.mean():,.0f} vs {do_ord.mean():,.0f} orders) and fast SLA, "
-                    f"yet night fixed store charges pull their Z-height below day-only stores."
+                    f"In {drill_city}, night-enabled stores handle {ne_ord.mean():,.0f} orders on average vs {do_ord.mean():,.0f} at day-only stores, "
+                    f"yet night fixed store charges pull their unit margin below day-only hubs."
                 )
             else:
                 top_s_vol = store_df.sort_values("orders", ascending=False).iloc[0]
@@ -1479,37 +1500,55 @@ with tab_exp:
             f"confirming a temporary novelty surge rather than sustainable customer habit formation."
         )
 
-    st.subheader("3D City × Week Novelty Decay Trajectory")
+    st.subheader("City-Level Novelty Decay Trajectory")
     cw_df = ab["city_weekly"]
     cw_cities = sorted(cw_df["city"].unique())
-    fig_cw3d = go.Figure()
-    for ci, cname in enumerate(cw_cities):
-        sub_c = cw_df[cw_df["city"] == cname].sort_values("week_num")
-        col = CITY_COLORS.get(cname, PRIMARY_BLUE)
-        sx, sy, sz = [], [], []
-        for _, row_c in sub_c.iterrows():
-            sx.extend([row_c["week_num"], row_c["week_num"], None])
-            sy.extend([ci, ci, None])
-            sz.extend([0.0, row_c["lift_pct"], None])
-        fig_cw3d.add_trace(go.Scatter3d(
-            x=sx, y=sy, z=sz, mode="lines",
-            line=dict(color=col, width=2), opacity=0.35, showlegend=False, hoverinfo="skip",
+    if chart_mode == "3D":
+        fig_cw = go.Figure()
+        for ci, cname in enumerate(cw_cities):
+            sub_c = cw_df[cw_df["city"] == cname].sort_values("week_num")
+            col = CITY_COLORS.get(cname, PRIMARY_BLUE)
+            sx, sy, sz = [], [], []
+            for _, row_c in sub_c.iterrows():
+                sx.extend([row_c["week_num"], row_c["week_num"], None])
+                sy.extend([ci, ci, None])
+                sz.extend([0.0, row_c["lift_pct"], None])
+            fig_cw.add_trace(go.Scatter3d(
+                x=sx, y=sy, z=sz, mode="lines",
+                line=dict(color=col, width=2), opacity=0.35, showlegend=False, hoverinfo="skip",
+            ))
+            fig_cw.add_trace(go.Scatter3d(
+                x=sub_c["week_num"], y=[ci] * len(sub_c), z=sub_c["lift_pct"],
+                mode="lines+markers", name=cname,
+                line=dict(color=col, width=5),
+                marker=dict(size=5.5, color=col, line=dict(color=TEXT_COLOR, width=1)),
+                hovertemplate=f"<b>{cname} · Week %{{x}}</b><br>Order Lift: %{{z:+.2f}}%<extra></extra>",
+            ))
+        style_3d_fig(fig_cw, "Post-Launch Week", "City", "Order Lift (%)", height=420, eye=dict(x=1.45, y=-1.60, z=0.95))
+        fig_cw.update_layout(scene=dict(
+            yaxis=dict(tickvals=list(range(len(cw_cities))), ticktext=cw_cities),
+            xaxis=dict(dtick=1),
         ))
-        fig_cw3d.add_trace(go.Scatter3d(
-            x=sub_c["week_num"], y=[ci] * len(sub_c), z=sub_c["lift_pct"],
-            mode="lines+markers", name=cname,
-            line=dict(color=col, width=5),
-            marker=dict(size=5.5, color=col, line=dict(color=TEXT_COLOR, width=1)),
-            hovertemplate=f"<b>{cname} · Week %{{x}}</b><br>Order Lift: %{{z:+.2f}}%<extra></extra>",
-        ))
-    style_3d_fig(fig_cw3d, "Post-Launch Week", "City", "Order Lift (%)", height=420, eye=dict(x=1.45, y=-1.60, z=0.95))
-    fig_cw3d.update_layout(scene=dict(
-        yaxis=dict(tickvals=list(range(len(cw_cities))), ticktext=cw_cities),
-        xaxis=dict(dtick=1),
-    ))
-    st.plotly_chart(fig_cw3d, use_container_width=True)
+    else:
+        fig_cw = go.Figure()
+        for cname in cw_cities:
+            sub_c = cw_df[cw_df["city"] == cname].sort_values("week_num")
+            col = CITY_COLORS.get(cname, PRIMARY_BLUE)
+            fig_cw.add_trace(go.Scatter(
+                x=sub_c["week_num"], y=sub_c["lift_pct"],
+                mode="lines+markers", name=cname,
+                line=dict(color=col, width=2.8),
+                marker=dict(size=7, color=col),
+                hovertemplate=f"<b>{cname} · Week %{{x}}</b><br>Order Lift: %{{y:+.2f}}%<extra></extra>",
+            ))
+        fig_cw.add_hline(y=0, line_dash="dash", line_color=SLATE_GRAY, line_width=1.2)
+        fig_cw.update_layout(hovermode="x unified")
+        fig_cw.update_xaxes(title_text="Post-Launch Week Number", dtick=1)
+        fig_cw.update_yaxes(title_text="Order Lift vs. Control (%)")
+        style_fig(fig_cw, height=340, show_legend=True)
+    st.plotly_chart(fig_cw, use_container_width=True)
     render_gist(
-        "Rotating across the 3D novelty surface confirms that launch lift surged in Week 9 across every city before decaying simultaneously toward 0% by Week 16."
+        "Weekly treatment lift spiked in Week 9 across every city before decaying simultaneously toward 0% by Week 16, ruling out localized habit retention."
     )
 
     st.subheader("Daytime Halo Effect (Difference-in-Differences)")
@@ -1584,37 +1623,66 @@ with tab_forecast:
 
         col_fc1, col_fc2 = st.columns(2)
         with col_fc1:
-            st.markdown("**3D City Demand Trajectory (Actual → 4-Week Forecast)**")
+            st.markdown("**City-Level Night Demand (Actual vs Forecast)**")
             fc_cities = sorted(wk_city["city"].unique())
             fig_fc = go.Figure()
-            for ci, city_name in enumerate(fc_cities):
-                act = wk_city[wk_city["city"] == city_name].sort_values("week_num")
-                fct = fc_df[fc_df["city"] == city_name].sort_values("week_num")
-                col = CITY_COLORS.get(city_name, PRIMARY_BLUE)
-                fig_fc.add_trace(go.Scatter3d(
-                    x=act["week_num"], y=[ci] * len(act), z=act["night_orders"],
-                    mode="lines+markers", name=city_name,
-                    line=dict(color=col, width=5),
-                    marker=dict(size=4.5, color=col),
-                    hovertemplate=f"<b>{city_name} · Week %{{x}} (Actual)</b><br>Orders: %{{z:,.0f}}<extra></extra>",
-                ))
-                bridge_x = [act["week_num"].iloc[-1]] + fct["week_num"].tolist()
-                bridge_z = [act["night_orders"].iloc[-1]] + fct["night_orders"].tolist()
-                fig_fc.add_trace(go.Scatter3d(
-                    x=bridge_x, y=[ci] * len(bridge_x), z=bridge_z,
-                    mode="lines+markers", name=f"{city_name} (Forecast)",
-                    showlegend=False,
-                    line=dict(color=col, width=4.5, dash="dash"),
-                    marker=dict(size=5.5, symbol="diamond", color=col, line=dict(color=TEXT_COLOR, width=1)),
-                    hovertemplate=f"<b>{city_name} · Week %{{x}} (Forecast)</b><br>Orders: %{{z:,.1f}}<extra></extra>",
-                ))
-            style_3d_fig(fig_fc, "Week (Actual → Forecast)", "City", "Night Orders", height=410, eye=dict(x=1.55, y=-1.55, z=0.95))
-            fig_fc.update_layout(scene=dict(yaxis=dict(tickvals=list(range(len(fc_cities))), ticktext=fc_cities)))
+            if chart_mode == "3D":
+                for ci, city_name in enumerate(fc_cities):
+                    act = wk_city[wk_city["city"] == city_name].sort_values("week_num")
+                    fct = fc_df[fc_df["city"] == city_name].sort_values("week_num")
+                    col = CITY_COLORS.get(city_name, PRIMARY_BLUE)
+                    fig_fc.add_trace(go.Scatter3d(
+                        x=act["week_num"], y=[ci] * len(act), z=act["night_orders"],
+                        mode="lines+markers", name=city_name,
+                        line=dict(color=col, width=5),
+                        marker=dict(size=4.5, color=col),
+                        hovertemplate=f"<b>{city_name} · Week %{{x}} (Actual)</b><br>Orders: %{{z:,.0f}}<extra></extra>",
+                    ))
+                    bridge_x = [act["week_num"].iloc[-1]] + fct["week_num"].tolist()
+                    bridge_z = [act["night_orders"].iloc[-1]] + fct["night_orders"].tolist()
+                    fig_fc.add_trace(go.Scatter3d(
+                        x=bridge_x, y=[ci] * len(bridge_x), z=bridge_z,
+                        mode="lines+markers", name=f"{city_name} (Forecast)",
+                        showlegend=False,
+                        line=dict(color=col, width=4.5, dash="dash"),
+                        marker=dict(size=5.5, symbol="diamond", color=col, line=dict(color=TEXT_COLOR, width=1)),
+                        hovertemplate=f"<b>{city_name} · Week %{{x}} (Forecast)</b><br>Orders: %{{z:,.1f}}<extra></extra>",
+                    ))
+                style_3d_fig(fig_fc, "Week (Actual → Forecast)", "City", "Night Orders", height=410, eye=dict(x=1.55, y=-1.55, z=0.95))
+                fig_fc.update_layout(scene=dict(yaxis=dict(tickvals=list(range(len(fc_cities))), ticktext=fc_cities)))
+            else:
+                for city_name in fc_cities:
+                    act = wk_city[wk_city["city"] == city_name].sort_values("week_num")
+                    fct = fc_df[fc_df["city"] == city_name].sort_values("week_num")
+                    col = CITY_COLORS.get(city_name, PRIMARY_BLUE)
+                    fig_fc.add_trace(go.Scatter(
+                        x=act["week_num"], y=act["night_orders"],
+                        mode="lines+markers", name=city_name,
+                        line=dict(color=col, width=2.6), marker=dict(size=6),
+                    ))
+                    bridge_x = [act["week_num"].iloc[-1]] + fct["week_num"].tolist()
+                    bridge_y = [act["night_orders"].iloc[-1]] + fct["night_orders"].tolist()
+                    fig_fc.add_trace(go.Scatter(
+                        x=bridge_x, y=bridge_y,
+                        mode="lines+markers", name=f"{city_name} (Forecast)",
+                        showlegend=False,
+                        line=dict(color=col, width=2.6, dash="dash"),
+                        marker=dict(size=6, symbol="diamond"),
+                    ))
+                fig_fc.add_vline(
+                    x=16.5, line_dash="dot", line_color=SLATE_GRAY,
+                    annotation_text="Forecast", annotation_font_color=TEXT_COLOR,
+                )
+                fig_fc.update_layout(hovermode="x unified")
+                fig_fc.update_xaxes(title_text="Week Number", dtick=2)
+                fig_fc.update_yaxes(title_text="Night Orders")
+                style_fig(fig_fc, height=410, show_legend=True)
             st.plotly_chart(fig_fc, use_container_width=True)
             w20_b = fc_df.loc[(fc_df["week_num"] == 20) & (fc_df["city"] == "Bengaluru"), "night_orders"].iloc[0]
             w20_h = fc_df.loc[(fc_df["week_num"] == 20) & (fc_df["city"] == "Hyderabad"), "night_orders"].iloc[0]
             render_gist(
-                f"In 3D demand space, projected weekly volume cools across every city through Week 20; Bengaluru (~{w20_b:,.0f}) and Mumbai remain nearly 2× the scale of Gurugram and Hyderabad (~{w20_h:,.0f})."
+                f"Projected weekly night demand cools across all four cities into Weeks 17–20; Bengaluru (~{w20_b:,.0f} orders) and Mumbai stay nearly double "
+                f"the volume of Gurugram and Hyderabad (~{w20_h:,.0f} orders)."
             )
 
         with col_fc2:
