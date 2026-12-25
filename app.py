@@ -48,6 +48,11 @@ def apply_theme_css(dark: bool) -> None:
     """Inject clean Day (Light-Gray) or Night (Dark) CSS while keeping Streamlit toolbar options hidden."""
     if dark:
         theme_css = """
+        :root, .stApp {
+            --background-color: #0E1117;
+            --secondary-background-color: #161B22;
+            --text-color: #F1F5F9;
+        }
         .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
             background-color: #0E1117 !important;
             color: #F1F5F9 !important;
@@ -75,13 +80,20 @@ def apply_theme_css(dark: bool) -> None:
         }
         button[data-baseweb="tab"] p { color: #94A3B8 !important; }
         button[data-baseweb="tab"][aria-selected="true"] p { color: #60A5FA !important; }
+        .stApp [data-testid="stSelectbox"] [data-baseweb="select"],
+        .stApp [data-testid="stSelectbox"] [data-baseweb="select"] > div,
+        .stApp [data-testid="stSelectbox"] [data-baseweb="select"] div,
+        .stApp [data-testid="stSelectbox"] [data-baseweb="select"] input,
+        .stApp [data-baseweb="select"] > div,
         [data-baseweb="select"],
         [data-baseweb="select"] > div,
         [data-baseweb="select"] > div > div,
         [data-baseweb="input"],
         [data-baseweb="input"] > div,
         [data-baseweb="base-input"],
+        [data-baseweb="base-input"] > div,
         [data-baseweb="base-input"] input,
+        [data-testid="stTextInput"] > div > div,
         [data-testid="stChatInput"],
         [data-testid="stChatInput"] > div,
         [data-testid="stChatInput"] > div > div,
@@ -90,12 +102,20 @@ def apply_theme_css(dark: bool) -> None:
             color: #F1F5F9 !important;
             border-color: #334155 !important;
         }
+        [data-testid="stSelectbox"] [data-baseweb="select"] span,
+        [data-testid="stSelectbox"] [data-baseweb="select"] div,
         [data-baseweb="select"] span,
         [data-baseweb="select"] div,
         [data-baseweb="input"] input,
         [data-testid="stChatInput"] textarea::placeholder {
             color: #F1F5F9 !important;
             -webkit-text-fill-color: #F1F5F9 !important;
+        }
+        [data-testid="stTabs"] button svg,
+        [data-testid="stSidebarCollapseButton"] button,
+        [data-testid="stExpandSidebarButton"] button {
+            background-color: transparent !important;
+            color: #F1F5F9 !important;
         }
         [data-baseweb="select"] svg {
             fill: #F1F5F9 !important;
