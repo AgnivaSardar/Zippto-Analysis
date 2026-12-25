@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import time
@@ -63,6 +62,9 @@ def apply_theme_css(dark: bool) -> None:
         [data-testid="stMarkdownContainer"] li,
         [data-testid="stWidgetLabel"] p,
         [data-testid="stSlider"] label,
+        [data-testid="stRadio"] label,
+        [data-testid="stRadio"] p,
+        [data-testid="stRadio"] span,
         label[data-baseweb="checkbox"] span,
         label[data-baseweb="checkbox"] div {
             color: #F1F5F9 !important;
@@ -73,20 +75,47 @@ def apply_theme_css(dark: bool) -> None:
         }
         button[data-baseweb="tab"] p { color: #94A3B8 !important; }
         button[data-baseweb="tab"][aria-selected="true"] p { color: #60A5FA !important; }
+        [data-baseweb="select"],
         [data-baseweb="select"] > div,
+        [data-baseweb="select"] > div > div,
+        [data-baseweb="input"],
         [data-baseweb="input"] > div,
-        [data-testid="stChatInput"] textarea,
-        [data-testid="stChatInput"] > div {
+        [data-baseweb="base-input"],
+        [data-baseweb="base-input"] input,
+        [data-testid="stChatInput"],
+        [data-testid="stChatInput"] > div,
+        [data-testid="stChatInput"] > div > div,
+        [data-testid="stChatInput"] textarea {
             background-color: #161B22 !important;
             color: #F1F5F9 !important;
             border-color: #334155 !important;
         }
+        [data-baseweb="select"] span,
+        [data-baseweb="select"] div,
+        [data-baseweb="input"] input,
+        [data-testid="stChatInput"] textarea::placeholder {
+            color: #F1F5F9 !important;
+            -webkit-text-fill-color: #F1F5F9 !important;
+        }
+        [data-baseweb="select"] svg {
+            fill: #F1F5F9 !important;
+            color: #F1F5F9 !important;
+        }
+        [data-baseweb="popover"],
+        [data-baseweb="popover"] > div,
         [data-baseweb="popover"] ul,
         [data-baseweb="popover"] li,
+        [data-baseweb="menu"],
+        [data-baseweb="menu"] div,
         ul[role="listbox"],
-        ul[role="listbox"] li {
+        ul[role="listbox"] li,
+        [role="option"] {
             background-color: #161B22 !important;
             color: #F1F5F9 !important;
+        }
+        [role="option"]:hover,
+        ul[role="listbox"] li:hover {
+            background-color: #1E293B !important;
         }
         [data-testid="stBaseButton-pills"],
         [data-testid="stBaseButton-segmented_control"],
@@ -125,6 +154,22 @@ def apply_theme_css(dark: bool) -> None:
         }
         div[data-testid="stMetricValue"] { font-size: 1.35rem; color: #F8FAFC !important; }
         div[data-testid="stMetricLabel"] p { font-size: 0.85rem; color: #CBD5E1 !important; }
+        div[data-testid="stMetricDelta"] {
+            background-color: #1E3A5F !important;
+            color: #93C5FD !important;
+            border: 1px solid #2563EB;
+            padding: 2px 8px;
+            border-radius: 999px;
+        }
+        div[data-testid="stMetricDelta"] *,
+        div[data-testid="stMetricDelta"] div {
+            color: #93C5FD !important;
+            -webkit-text-fill-color: #93C5FD !important;
+        }
+        div[data-testid="stMetricDelta"] svg {
+            fill: #93C5FD !important;
+            stroke: #93C5FD !important;
+        }
         [data-testid="stDataFrame"] {
             filter: invert(0.91) hue-rotate(180deg);
             border-radius: 8px;
@@ -140,6 +185,21 @@ def apply_theme_css(dark: bool) -> None:
             background-color: #161B22 !important;
             border: 1px solid #30363D;
             border-radius: 10px;
+        }
+        [data-testid="stChatInput"] button svg {
+            fill: #93C5FD !important;
+            color: #93C5FD !important;
+        }
+        [data-testid="stSliderTickBarMin"],
+        [data-testid="stSliderTickBarMax"],
+        [data-testid="stThumbValue"] {
+            color: #CBD5E1 !important;
+        }
+        [data-testid="stExpander"],
+        [data-testid="stCodeBlock"] pre {
+            background-color: #161B22 !important;
+            color: #F1F5F9 !important;
+            border-color: #30363D !important;
         }
         [data-testid="stSidebarCollapseButton"] svg,
         [data-testid="stExpandSidebarButton"] svg {
@@ -372,69 +432,6 @@ def load_data():
         (pd.to_datetime(store_nights["date_ist"]) - pd.Timestamp("2026-08-03")).dt.days // 7
     ) + 1
     return orders, stores, exp, store_nights
-
-
-@st.cache_data
-def load_cleaning_audit():
-    """Load reconciled row counts from raw ingestion audit."""
-    with open("cleaned_data/cleaning_audit.json", encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-@st.cache_data
-def build_12_questions(_orders_df: pd.DataFrame, _store_nights: pd.DataFrame, _exp_df: pd.DataFrame, audit: dict):
-    """Execute verified DuckDB queries for all 12 business questions directly on cleaned data."""
-    con = duckdb.connect()
-    con.register("orders", _orders_df)
-    con.register("store_nights", _store_nights)
-    con.register("exp", _exp_df)
-
-    q1 = int(con.execute("SELECT COUNT(*) FROM orders").fetchone()[0])
-    q2_rows = con.execute(
-        "SELECT city, ROUND(SUM(net_gmv), 2) AS net_gmv_inr FROM orders WHERE since_launch GROUP BY city ORDER BY net_gmv_inr DESC"
-    ).fetchall()
-    q2_str = " · ".join(f"{i + 1}. {c}: ₹{v:,.2f}" for i, (c, v) in enumerate(q2_rows))
-    q3 = float(con.execute("SELECT ROUND(100.0 * AVG(CASE WHEN is_night THEN 1 ELSE 0 END), 2) FROM orders WHERE since_launch").fetchone()[0])
-    q4_map = dict(con.execute("SELECT is_night, ROUND(AVG(gmv), 2) FROM orders WHERE since_launch GROUP BY is_night").fetchall())
-    q5_map = dict(con.execute("SELECT is_night, ROUND(100.0 * AVG(CASE WHEN on_time THEN 1 ELSE 0 END), 2) FROM orders WHERE since_launch GROUP BY is_night").fetchall())
-    q6_map = dict(con.execute(
-        "WITH sc AS (SELECT SUM(night_store_cost) AS total_sc FROM store_nights) "
-        "SELECT is_night, ROUND((SUM(var_margin) - CASE WHEN is_night THEN MAX(total_sc) ELSE 0 END) / COUNT(*), 2) "
-        "FROM orders CROSS JOIN sc WHERE since_launch GROUP BY is_night"
-    ).fetchall())
-    q7_city, q7_val = con.execute(
-        "WITH c AS (SELECT city, SUM(night_store_cost) AS city_sc FROM store_nights GROUP BY city) "
-        "SELECT o.city, ROUND((SUM(o.var_margin) - MAX(c.city_sc)) / COUNT(*), 2) AS night_cm "
-        "FROM orders o JOIN c ON o.city = c.city WHERE o.since_launch AND o.is_night GROUP BY o.city ORDER BY night_cm ASC LIMIT 1"
-    ).fetchone()
-    q8 = float(con.execute(
-        "SELECT ROUND(100.0 * AVG(CASE WHEN cnt >= 2 THEN 1 ELSE 0 END), 2) FROM ("
-        "SELECT customer_id, COUNT(*) AS cnt FROM orders WHERE since_launch AND is_night GROUP BY customer_id)"
-    ).fetchone()[0])
-    q9_map = dict(con.execute("SELECT is_night, ROUND(100.0 * SUM(refund_amt) / SUM(gmv), 2) FROM orders WHERE since_launch GROUP BY is_night").fetchall())
-    fd, ctrl, lift = con.execute(
-        "WITH u AS (SELECT customer_id, COUNT(*) AS n FROM orders WHERE since_launch AND is_night GROUP BY customer_id), "
-        "g AS (SELECT e.experiment_group, ROUND(AVG(COALESCE(u.n, 0)), 4) AS m FROM exp e LEFT JOIN u ON e.customer_id = u.customer_id GROUP BY 1) "
-        "SELECT MAX(CASE WHEN experiment_group='free_delivery' THEN m END) AS fd, "
-        "MAX(CASE WHEN experiment_group='control' THEN m END) AS ctrl, "
-        "ROUND(100.0 * (fd - ctrl) / ctrl, 2) AS lift_pct FROM g"
-    ).fetchone()
-
-    rows = [
-        ("Q1", "Delivered orders after cleaning (all 16 weeks)", f"{q1:,}", "SELECT COUNT(*) AS delivered_orders FROM orders;"),
-        ("Q2", "Net GMV (GMV minus refunds) by city since launch, ranked", q2_str, "SELECT city, ROUND(SUM(net_gmv),2) AS net_gmv_inr FROM orders WHERE since_launch GROUP BY city ORDER BY net_gmv_inr DESC;"),
-        ("Q3", "Share of orders since launch that are night orders (%)", f"{q3:.2f}%", "SELECT ROUND(100.0*AVG(CASE WHEN is_night THEN 1 ELSE 0 END),2) AS night_order_share_pct FROM orders WHERE since_launch;"),
-        ("Q4", "Average order value (GMV) of night and day orders since launch", f"Night: ₹{q4_map[True]:,.2f} | Day: ₹{q4_map[False]:,.2f}", "SELECT is_night, ROUND(AVG(gmv),2) AS aov_inr FROM orders WHERE since_launch GROUP BY is_night;"),
-        ("Q5", "On-time % (delivered within promised minutes) since launch", f"Night: {q5_map[True]:.2f}% | Day: {q5_map[False]:.2f}%", "SELECT is_night, ROUND(100.0*AVG(CASE WHEN on_time THEN 1 ELSE 0 END),2) AS on_time_pct FROM orders WHERE since_launch GROUP BY is_night;"),
-        ("Q6", "Contribution margin per order since launch (incl. 0-order store-nights)", f"Night: {'-' if q6_map[True] < 0 else '+'}₹{abs(q6_map[True]):.2f} | Day: {'-' if q6_map[False] < 0 else '+'}₹{abs(q6_map[False]):.2f}", "WITH sc AS (SELECT SUM(night_store_cost) AS total_sc FROM store_nights) SELECT is_night, ROUND((SUM(var_margin)-CASE WHEN is_night THEN MAX(total_sc) ELSE 0 END)/COUNT(*),2) AS cm_per_order_inr FROM orders CROSS JOIN sc WHERE since_launch GROUP BY is_night;"),
-        ("Q7", "City with most negative contribution margin per night order", f"{q7_city} ({'-' if q7_val < 0 else '+'}₹{abs(q7_val):.2f}/order)", "WITH c AS (SELECT city, SUM(night_store_cost) AS city_sc FROM store_nights GROUP BY city) SELECT o.city, ROUND((SUM(o.var_margin)-MAX(c.city_sc))/COUNT(*),2) AS night_cm FROM orders o JOIN c ON o.city=c.city WHERE o.since_launch AND o.is_night GROUP BY o.city ORDER BY night_cm ASC LIMIT 1;"),
-        ("Q8", "Night repeat rate (% of night customers with >= 2 orders)", f"{q8:.2f}%", "SELECT ROUND(100.0*AVG(CASE WHEN cnt>=2 THEN 1 ELSE 0 END),2) AS repeat_pct FROM (SELECT customer_id, COUNT(*) AS cnt FROM orders WHERE since_launch AND is_night GROUP BY customer_id);"),
-        ("Q9", "Refund rate (refunded GMV as % of GMV) since launch", f"Night: {q9_map[True]:.2f}% | Day: {q9_map[False]:.2f}%", "SELECT is_night, ROUND(100.0*SUM(refund_amt)/SUM(gmv),2) AS refund_rate_pct FROM orders WHERE since_launch GROUP BY is_night;"),
-        ("Q10", "Duplicate order rows removed during cleaning", f"{int(audit['duplicate_rows_removed']):,}", "SELECT COUNT(*) - COUNT(DISTINCT order_id) AS duplicate_rows_removed FROM raw_orders;"),
-        ("Q11", "Raw rows with timestamps stamped in UTC", f"{int(audit['raw_utc_rows']):,}", "SELECT COUNT(*) AS raw_utc_rows FROM raw_orders WHERE CAST(created_at AS VARCHAR) LIKE '%Z';"),
-        ("Q12", "Experiment: night orders per assigned user & % lift", f"Free Delivery: {fd:.4f} | Control: {ctrl:.4f} | Lift: +{lift:.2f}%", "WITH u AS (SELECT customer_id, COUNT(*) AS n FROM orders WHERE since_launch AND is_night GROUP BY customer_id), g AS (SELECT e.experiment_group, ROUND(AVG(COALESCE(u.n,0)),4) AS m FROM exp e LEFT JOIN u ON e.customer_id=u.customer_id GROUP BY 1) SELECT MAX(CASE WHEN experiment_group='free_delivery' THEN m END) AS fd, MAX(CASE WHEN experiment_group='control' THEN m END) AS ctrl, ROUND(100.0*(fd-ctrl)/ctrl,2) AS lift_pct FROM g;"),
-    ]
-    return pd.DataFrame(rows, columns=["#", "Business Question", "Verified Answer", "DuckDB SQL Query"])
 
 
 def compute_fixed_store_cost(
@@ -692,7 +689,6 @@ def run_ab_suite(_orders_df: pd.DataFrame, _exp_df: pd.DataFrame):
 
 
 orders, stores, exp, store_nights = load_data()
-audit_data = load_cleaning_audit()
 ALL_CITIES = sorted(orders["city"].unique())
 
 # --- MODERN SIDEBAR FILTERS ---
@@ -778,11 +774,10 @@ with hdr_l:
 with hdr_r:
     st.toggle("🌙 Night Mode" if is_dark else "☀️ Day Mode", key="dark_mode")
 
-tab_overview, tab_exp, tab_forecast, tab_audit, tab_chat = st.tabs([
+tab_overview, tab_exp, tab_forecast, tab_chat = st.tabs([
     "Overview & Unit Economics",
     "Experiment Analysis",
     "4-Week Night Demand Forecast",
-    "Data Audit & 12 Questions",
     "Ask the Data",
 ])
 
@@ -1525,67 +1520,7 @@ with tab_forecast:
         )
 
 # ==============================================================================
-# TAB 4: DATA AUDIT & 12 QUESTIONS (M1 + M3)
-# ==============================================================================
-with tab_audit:
-    st.subheader("Data Quality & Cleaning Reconciliation (M1)")
-    m1_c1, m1_c2, m1_c3, m1_c4 = st.columns(4)
-    m1_c1.metric("Raw Ledger Rows", f"{int(audit_data['raw_rows']):,}")
-    m1_c2.metric("Cleaned Delivered Orders", f"{int(audit_data['clean_delivered_orders']):,}")
-    m1_c3.metric("Duplicate Rows Removed", f"{int(audit_data['duplicate_rows_removed']):,}")
-    m1_c4.metric("Raw UTC Timestamps Localized", f"{int(audit_data['raw_utc_rows']):,}")
-
-    audit_rows = pd.DataFrame([
-        {
-            "Data Quality Issue": "Mixed UTC & IST Timestamps",
-            "Rows Affected": f"{int(audit_data['raw_utc_rows']):,} raw UTC rows",
-            "Fix Applied": "Converted trailing-'Z' legacy_pos timestamps from UTC to Asia/Kolkata (+05:30)",
-            "Impact": "Rescued 8,769 real night orders from day misclassification; corrected 6,715 day & 171 launch-boundary orders",
-        },
-        {
-            "Data Quality Issue": "City Spelling Variants",
-            "Rows Affected": f"{int(audit_data['city_spelling_fixes']):,} raw rows",
-            "Fix Applied": "Trimmed whitespace, lowercased, and mapped Bangalore/BLR, Bombay, Gurgaon, and Hyd aliases",
-            "Impact": "Standardized 100% of orders into 4 canonical cities with 0 unmapped rows",
-        },
-        {
-            "Data Quality Issue": "Duplicate Order Rows",
-            "Rows Affected": f"{int(audit_data['duplicate_rows_removed']):,} rows removed",
-            "Fix Applied": "Deduplicated on order_id retaining 'app' over 'legacy_pos'",
-            "Impact": "Eliminated 1,845 app+app, 1,547 mixed, and 310 legacy_pos duplicates (0 field conflicts)",
-        },
-        {
-            "Data Quality Issue": "Internal Test Orders (is_test = True)",
-            "Rows Affected": f"{int(audit_data['test_rows_removed']):,} post-dedup (917 raw)",
-            "Fix Applied": "Filtered out test transactions after order_id deduplication",
-            "Impact": "Removed synthetic test volume cleanly without distorting organic user metrics",
-        },
-        {
-            "Data Quality Issue": "Refunds & Cancelled Orders",
-            "Rows Affected": f"{int(audit_data['clean_refund_rows']):,} refund | {int(audit_data['clean_cancelled_rows']):,} cancelled",
-            "Fix Applied": "Aggregated negative -R refund rows onto parent DELIVERED orders for Net GMV; excluded CANCELLED",
-            "Impact": f"Reconciled all {int(audit_data['raw_rows']):,} raw rows into {int(audit_data['clean_delivered_orders']):,} cleaned delivered orders",
-        },
-    ])
-    st.dataframe(audit_rows, use_container_width=True, hide_index=True)
-    render_gist(
-        f"Every record across the {int(audit_data['raw_rows']):,}-row raw ledger reconciles deterministically into {int(audit_data['clean_delivered_orders']):,} delivered orders; "
-        f"UTC-to-IST normalization alone prevented 8,769 true midnight orders from misclassifying into daytime cohorts."
-    )
-
-    st.subheader("12 Business Questions — Verified Answers & DuckDB Queries (M3)")
-    q12_df = build_12_questions(orders, store_nights, exp, audit_data)
-    st.dataframe(q12_df[["#", "Business Question", "Verified Answer"]], use_container_width=True, hide_index=True)
-    render_gist(
-        "All 12 business metrics execute live via DuckDB over the cleaned parquet dataset and match the analytical notebook and technical report identically."
-    )
-    with st.expander("Inspect Verified DuckDB SQL Queries (Q1–Q12)"):
-        for _, qrow in q12_df.iterrows():
-            st.markdown(f"**{qrow['#']}. {qrow['Business Question']}** — `{qrow['Verified Answer']}`")
-            st.code(qrow["DuckDB SQL Query"], language="sql")
-
-# ==============================================================================
-# TAB 5: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
+# TAB 4: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
 # ==============================================================================
 with tab_chat:
     st.subheader("Ask the Data")
