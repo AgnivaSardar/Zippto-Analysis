@@ -80,6 +80,11 @@ def apply_theme_css(dark: bool) -> None:
         }
         button[data-baseweb="tab"] p { color: #94A3B8 !important; }
         button[data-baseweb="tab"][aria-selected="true"] p { color: #60A5FA !important; }
+        .stApp [data-testid="stSelectbox"] .react-aria-ComboBox,
+        .stApp [data-testid="stSelectbox"] .react-aria-ComboBox > div[role="group"],
+        .stApp [data-testid="stSelectbox"] div[role="group"],
+        .stApp [data-testid="stSelectbox"] input[role="combobox"],
+        .stApp [data-testid="stSelectbox"] button[aria-label="Open"],
         .stApp [data-testid="stSelectbox"] [data-baseweb="select"],
         .stApp [data-testid="stSelectbox"] [data-baseweb="select"] > div,
         .stApp [data-testid="stSelectbox"] [data-baseweb="select"] div,
@@ -102,6 +107,7 @@ def apply_theme_css(dark: bool) -> None:
             color: #F1F5F9 !important;
             border-color: #334155 !important;
         }
+        [data-testid="stSelectbox"] input[role="combobox"],
         [data-testid="stSelectbox"] [data-baseweb="select"] span,
         [data-testid="stSelectbox"] [data-baseweb="select"] div,
         [data-baseweb="select"] span,
@@ -111,11 +117,13 @@ def apply_theme_css(dark: bool) -> None:
             color: #F1F5F9 !important;
             -webkit-text-fill-color: #F1F5F9 !important;
         }
+        [data-testid="stSelectbox"] button[aria-label="Open"] svg,
         [data-testid="stTabs"] button svg,
         [data-testid="stSidebarCollapseButton"] button,
         [data-testid="stExpandSidebarButton"] button {
             background-color: transparent !important;
             color: #F1F5F9 !important;
+            fill: #F1F5F9 !important;
         }
         [data-baseweb="select"] svg {
             fill: #F1F5F9 !important;
@@ -268,6 +276,8 @@ def apply_theme_css(dark: bool) -> None:
         }
         button[data-baseweb="tab"] p { color: #475569 !important; }
         button[data-baseweb="tab"][aria-selected="true"] p { color: #2563EB !important; }
+        [data-testid="stSelectbox"] .react-aria-ComboBox > div[role="group"],
+        [data-testid="stSelectbox"] input[role="combobox"],
         [data-baseweb="select"] > div,
         [data-baseweb="input"] > div,
         [data-testid="stChatInput"] textarea,
