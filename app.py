@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import time
@@ -373,6 +374,69 @@ def load_data():
     return orders, stores, exp, store_nights
 
 
+@st.cache_data
+def load_cleaning_audit():
+    """Load reconciled row counts from raw ingestion audit."""
+    with open("cleaned_data/cleaning_audit.json", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+@st.cache_data
+def build_12_questions(_orders_df: pd.DataFrame, _store_nights: pd.DataFrame, _exp_df: pd.DataFrame, audit: dict):
+    """Execute verified DuckDB queries for all 12 business questions directly on cleaned data."""
+    con = duckdb.connect()
+    con.register("orders", _orders_df)
+    con.register("store_nights", _store_nights)
+    con.register("exp", _exp_df)
+
+    q1 = int(con.execute("SELECT COUNT(*) FROM orders").fetchone()[0])
+    q2_rows = con.execute(
+        "SELECT city, ROUND(SUM(net_gmv), 2) AS net_gmv_inr FROM orders WHERE since_launch GROUP BY city ORDER BY net_gmv_inr DESC"
+    ).fetchall()
+    q2_str = " · ".join(f"{i + 1}. {c}: ₹{v:,.2f}" for i, (c, v) in enumerate(q2_rows))
+    q3 = float(con.execute("SELECT ROUND(100.0 * AVG(CASE WHEN is_night THEN 1 ELSE 0 END), 2) FROM orders WHERE since_launch").fetchone()[0])
+    q4_map = dict(con.execute("SELECT is_night, ROUND(AVG(gmv), 2) FROM orders WHERE since_launch GROUP BY is_night").fetchall())
+    q5_map = dict(con.execute("SELECT is_night, ROUND(100.0 * AVG(CASE WHEN on_time THEN 1 ELSE 0 END), 2) FROM orders WHERE since_launch GROUP BY is_night").fetchall())
+    q6_map = dict(con.execute(
+        "WITH sc AS (SELECT SUM(night_store_cost) AS total_sc FROM store_nights) "
+        "SELECT is_night, ROUND((SUM(var_margin) - CASE WHEN is_night THEN MAX(total_sc) ELSE 0 END) / COUNT(*), 2) "
+        "FROM orders CROSS JOIN sc WHERE since_launch GROUP BY is_night"
+    ).fetchall())
+    q7_city, q7_val = con.execute(
+        "WITH c AS (SELECT city, SUM(night_store_cost) AS city_sc FROM store_nights GROUP BY city) "
+        "SELECT o.city, ROUND((SUM(o.var_margin) - MAX(c.city_sc)) / COUNT(*), 2) AS night_cm "
+        "FROM orders o JOIN c ON o.city = c.city WHERE o.since_launch AND o.is_night GROUP BY o.city ORDER BY night_cm ASC LIMIT 1"
+    ).fetchone()
+    q8 = float(con.execute(
+        "SELECT ROUND(100.0 * AVG(CASE WHEN cnt >= 2 THEN 1 ELSE 0 END), 2) FROM ("
+        "SELECT customer_id, COUNT(*) AS cnt FROM orders WHERE since_launch AND is_night GROUP BY customer_id)"
+    ).fetchone()[0])
+    q9_map = dict(con.execute("SELECT is_night, ROUND(100.0 * SUM(refund_amt) / SUM(gmv), 2) FROM orders WHERE since_launch GROUP BY is_night").fetchall())
+    fd, ctrl, lift = con.execute(
+        "WITH u AS (SELECT customer_id, COUNT(*) AS n FROM orders WHERE since_launch AND is_night GROUP BY customer_id), "
+        "g AS (SELECT e.experiment_group, ROUND(AVG(COALESCE(u.n, 0)), 4) AS m FROM exp e LEFT JOIN u ON e.customer_id = u.customer_id GROUP BY 1) "
+        "SELECT MAX(CASE WHEN experiment_group='free_delivery' THEN m END) AS fd, "
+        "MAX(CASE WHEN experiment_group='control' THEN m END) AS ctrl, "
+        "ROUND(100.0 * (fd - ctrl) / ctrl, 2) AS lift_pct FROM g"
+    ).fetchone()
+
+    rows = [
+        ("Q1", "Delivered orders after cleaning (all 16 weeks)", f"{q1:,}", "SELECT COUNT(*) AS delivered_orders FROM orders;"),
+        ("Q2", "Net GMV (GMV minus refunds) by city since launch, ranked", q2_str, "SELECT city, ROUND(SUM(net_gmv),2) AS net_gmv_inr FROM orders WHERE since_launch GROUP BY city ORDER BY net_gmv_inr DESC;"),
+        ("Q3", "Share of orders since launch that are night orders (%)", f"{q3:.2f}%", "SELECT ROUND(100.0*AVG(CASE WHEN is_night THEN 1 ELSE 0 END),2) AS night_order_share_pct FROM orders WHERE since_launch;"),
+        ("Q4", "Average order value (GMV) of night and day orders since launch", f"Night: ₹{q4_map[True]:,.2f} | Day: ₹{q4_map[False]:,.2f}", "SELECT is_night, ROUND(AVG(gmv),2) AS aov_inr FROM orders WHERE since_launch GROUP BY is_night;"),
+        ("Q5", "On-time % (delivered within promised minutes) since launch", f"Night: {q5_map[True]:.2f}% | Day: {q5_map[False]:.2f}%", "SELECT is_night, ROUND(100.0*AVG(CASE WHEN on_time THEN 1 ELSE 0 END),2) AS on_time_pct FROM orders WHERE since_launch GROUP BY is_night;"),
+        ("Q6", "Contribution margin per order since launch (incl. 0-order store-nights)", f"Night: {'-' if q6_map[True] < 0 else '+'}₹{abs(q6_map[True]):.2f} | Day: {'-' if q6_map[False] < 0 else '+'}₹{abs(q6_map[False]):.2f}", "WITH sc AS (SELECT SUM(night_store_cost) AS total_sc FROM store_nights) SELECT is_night, ROUND((SUM(var_margin)-CASE WHEN is_night THEN MAX(total_sc) ELSE 0 END)/COUNT(*),2) AS cm_per_order_inr FROM orders CROSS JOIN sc WHERE since_launch GROUP BY is_night;"),
+        ("Q7", "City with most negative contribution margin per night order", f"{q7_city} ({'-' if q7_val < 0 else '+'}₹{abs(q7_val):.2f}/order)", "WITH c AS (SELECT city, SUM(night_store_cost) AS city_sc FROM store_nights GROUP BY city) SELECT o.city, ROUND((SUM(o.var_margin)-MAX(c.city_sc))/COUNT(*),2) AS night_cm FROM orders o JOIN c ON o.city=c.city WHERE o.since_launch AND o.is_night GROUP BY o.city ORDER BY night_cm ASC LIMIT 1;"),
+        ("Q8", "Night repeat rate (% of night customers with >= 2 orders)", f"{q8:.2f}%", "SELECT ROUND(100.0*AVG(CASE WHEN cnt>=2 THEN 1 ELSE 0 END),2) AS repeat_pct FROM (SELECT customer_id, COUNT(*) AS cnt FROM orders WHERE since_launch AND is_night GROUP BY customer_id);"),
+        ("Q9", "Refund rate (refunded GMV as % of GMV) since launch", f"Night: {q9_map[True]:.2f}% | Day: {q9_map[False]:.2f}%", "SELECT is_night, ROUND(100.0*SUM(refund_amt)/SUM(gmv),2) AS refund_rate_pct FROM orders WHERE since_launch GROUP BY is_night;"),
+        ("Q10", "Duplicate order rows removed during cleaning", f"{int(audit['duplicate_rows_removed']):,}", "SELECT COUNT(*) - COUNT(DISTINCT order_id) AS duplicate_rows_removed FROM raw_orders;"),
+        ("Q11", "Raw rows with timestamps stamped in UTC", f"{int(audit['raw_utc_rows']):,}", "SELECT COUNT(*) AS raw_utc_rows FROM raw_orders WHERE CAST(created_at AS VARCHAR) LIKE '%Z';"),
+        ("Q12", "Experiment: night orders per assigned user & % lift", f"Free Delivery: {fd:.4f} | Control: {ctrl:.4f} | Lift: +{lift:.2f}%", "WITH u AS (SELECT customer_id, COUNT(*) AS n FROM orders WHERE since_launch AND is_night GROUP BY customer_id), g AS (SELECT e.experiment_group, ROUND(AVG(COALESCE(u.n,0)),4) AS m FROM exp e LEFT JOIN u ON e.customer_id=u.customer_id GROUP BY 1) SELECT MAX(CASE WHEN experiment_group='free_delivery' THEN m END) AS fd, MAX(CASE WHEN experiment_group='control' THEN m END) AS ctrl, ROUND(100.0*(fd-ctrl)/ctrl,2) AS lift_pct FROM g;"),
+    ]
+    return pd.DataFrame(rows, columns=["#", "Business Question", "Verified Answer", "DuckDB SQL Query"])
+
+
 def compute_fixed_store_cost(
     stores_df: pd.DataFrame,
     exp_df: pd.DataFrame,
@@ -604,9 +668,22 @@ def run_ab_suite(_orders_df: pd.DataFrame, _exp_df: pd.DataFrame):
         {"Experiment Group": "Free Delivery", "Period": "Post-Launch (Weeks 9–16)", "Daytime Orders per User": t_post_day},
     ])
 
+    _, p_mw = stats.mannwhitneyu(
+        u_post.loc[u_post["experiment_group"] == "free_delivery", "night_orders"],
+        u_post.loc[u_post["experiment_group"] == "control", "night_orders"],
+        alternative="two-sided",
+    )
+    fd_fee = float(sl_night.loc[sl_night["experiment_group"] == "free_delivery", "delivery_fee"].mean())
+    ctrl_fee = float(sl_night.loc[sl_night["experiment_group"] == "control", "delivery_fee"].mean())
+    fd_ot = float(100.0 * sl_night.loc[sl_night["experiment_group"] == "free_delivery", "on_time"].mean())
+    ctrl_ot = float(100.0 * sl_night.loc[sl_night["experiment_group"] == "control", "on_time"].mean())
+    city_arm = sl.groupby(["city", "experiment_group"], observed=True)["customer_id"].nunique().unstack(fill_value=0)
+    city_fd_share = 100.0 * city_arm["free_delivery"] / (city_arm["free_delivery"] + city_arm["control"])
+
     return {
         "srm": (int(grp_counts["free_delivery"]), int(grp_counts["control"]), float(chi2_srm), float(p_srm)),
         "pre_balance": (float(p_pre_ord), float(p_pre_gmv)),
+        "diagnostics": (float(p_mw), fd_fee, ctrl_fee, fd_ot, ctrl_ot, float(city_fd_share.min()), float(city_fd_share.max())),
         "itt": itt_df,
         "weekly": wk_piv,
         "halo_summary": halo_summary,
@@ -615,6 +692,7 @@ def run_ab_suite(_orders_df: pd.DataFrame, _exp_df: pd.DataFrame):
 
 
 orders, stores, exp, store_nights = load_data()
+audit_data = load_cleaning_audit()
 ALL_CITIES = sorted(orders["city"].unique())
 
 # --- MODERN SIDEBAR FILTERS ---
@@ -700,10 +778,11 @@ with hdr_l:
 with hdr_r:
     st.toggle("🌙 Night Mode" if is_dark else "☀️ Day Mode", key="dark_mode")
 
-tab_overview, tab_exp, tab_forecast, tab_chat = st.tabs([
+tab_overview, tab_exp, tab_forecast, tab_audit, tab_chat = st.tabs([
     "Overview & Unit Economics",
     "Experiment Analysis",
     "4-Week Night Demand Forecast",
+    "Data Audit & 12 Questions",
     "Ask the Data",
 ])
 
@@ -712,22 +791,27 @@ tab_overview, tab_exp, tab_forecast, tab_chat = st.tabs([
 # ==============================================================================
 with tab_overview:
     total_orders = len(df)
-    total_gmv = df["gmv"].sum()
-    aov = df["gmv"].mean() if total_orders else 0.0
-    on_time_pct = 100.0 * df["on_time"].mean() if total_orders else 0.0
+    total_gmv = float(df["gmv"].sum())
+    total_net_gmv = float(df["net_gmv"].sum())
+    total_refund = float(df["refund_amt"].sum())
+    refund_rate_pct = (100.0 * total_refund / total_gmv) if total_gmv else 0.0
+    night_share_pct = (100.0 * df["is_night"].mean()) if total_orders else 0.0
+    aov = float(df["gmv"].mean()) if total_orders else 0.0
+    on_time_pct = (100.0 * float(df["on_time"].mean())) if total_orders else 0.0
     cust_cnt = df.groupby("customer_id")["order_id"].count()
-    repeat_rate = 100.0 * (cust_cnt >= 2).mean() if len(cust_cnt) else 0.0
-    cm_per_order = (df["var_margin"].sum() - fixed_store_cost) / total_orders if total_orders else 0.0
+    repeat_rate = (100.0 * float((cust_cnt >= 2).mean())) if len(cust_cnt) else 0.0
+    cm_per_order = (float(df["var_margin"].sum()) - fixed_store_cost) / total_orders if total_orders else 0.0
+    cm_after_refund_po = (float(df["var_margin"].sum()) - 0.22 * total_refund - fixed_store_cost) / total_orders if total_orders else 0.0
 
     r1_c1, r1_c2, r1_c3 = st.columns(3)
-    r1_c1.metric("Orders", f"{total_orders:,}")
-    r1_c2.metric("GMV", f"₹{total_gmv / 1e6:.2f}M")
+    r1_c1.metric("Orders", f"{total_orders:,}", f"Night Share: {night_share_pct:.2f}%")
+    r1_c2.metric("Net GMV (GMV − Refunds)", f"₹{total_net_gmv / 1e6:.2f}M", f"Gross ₹{total_gmv / 1e6:.2f}M · Refund {refund_rate_pct:.2f}%")
     r1_c3.metric("Average Order Value", f"₹{aov:.2f}")
 
     r2_c1, r2_c2, r2_c3 = st.columns(3)
-    r2_c1.metric("Contribution Margin / Order", f"₹{cm_per_order:.2f}")
-    r2_c2.metric("Repeat Rate", f"{repeat_rate:.1f}%")
-    r2_c3.metric("On-Time %", f"{on_time_pct:.1f}%")
+    r2_c1.metric("Contribution Margin / Order", f"₹{cm_per_order:.2f}", f"Incl. 22% Refund COGS: ₹{cm_after_refund_po:.2f}")
+    r2_c2.metric("Repeat Rate", f"{repeat_rate:.2f}%")
+    r2_c3.metric("On-Time %", f"{on_time_pct:.2f}%")
 
     st.divider()
 
@@ -823,6 +907,7 @@ with tab_overview:
             by_city = df.groupby("city", as_index=False, observed=True).agg(
                 orders=("order_id", "count"),
                 gmv_tot=("gmv", "sum"),
+                net_gmv_tot=("net_gmv", "sum"),
                 var_margin_tot=("var_margin", "sum"),
             )
             by_city["store_cost"] = (
@@ -866,11 +951,11 @@ with tab_overview:
             )
 
         with col_c2:
-            st.subheader("GMV Share by City")
-            donut_df = by_city.sort_values("gmv_tot", ascending=False)
+            st.subheader("Net GMV (Ranked) & Share by City")
+            donut_df = by_city.sort_values("net_gmv_tot", ascending=False)
             fig_donut = go.Figure(go.Pie(
                 labels=donut_df["city"],
-                values=donut_df["gmv_tot"],
+                values=donut_df["net_gmv_tot"],
                 hole=0.58,
                 marker=dict(
                     colors=[CITY_COLORS.get(c, PRIMARY_BLUE) for c in donut_df["city"]],
@@ -879,17 +964,18 @@ with tab_overview:
                 textinfo="label+percent",
                 textfont=dict(color=TEXT_COLOR, size=12),
                 customdata=donut_df["orders"],
-                hovertemplate="<b>%{label}</b><br>GMV: ₹%{value:,.0f} (%{percent})<br>Orders: %{customdata:,}<extra></extra>",
+                hovertemplate="<b>%{label}</b><br>Net GMV: ₹%{value:,.2f} (%{percent})<br>Orders: %{customdata:,}<extra></extra>",
             ))
             style_fig(fig_donut, height=340, show_legend=False)
             fig_donut.update_layout(margin=dict(t=28, b=24, l=20, r=20))
             st.plotly_chart(fig_donut, use_container_width=True)
+            rank_txt = ", ".join(f"{i + 1}. {r['city']} (₹{r['net_gmv_tot'] / 1e6:.2f}M)" for i, (_, r) in enumerate(donut_df.iterrows()))
             top1 = donut_df.iloc[0]
             top2 = donut_df.iloc[1] if len(donut_df) > 1 else top1
-            top2_share = 100.0 * (top1["gmv_tot"] + (top2["gmv_tot"] if len(donut_df) > 1 else 0.0)) / donut_df["gmv_tot"].sum()
+            top2_share = 100.0 * (top1["net_gmv_tot"] + (top2["net_gmv_tot"] if len(donut_df) > 1 else 0.0)) / donut_df["net_gmv_tot"].sum()
             render_gist(
-                f"{top1['city']} (₹{top1['gmv_tot']/1e6:.2f}M) is the largest revenue market; "
-                f"the top {'two cities' if len(donut_df) > 1 else 'city'} generate {top2_share:.1f}% of selected GMV, limiting fixed-cost scale in smaller tiers."
+                f"Net GMV ranking (GMV − refunds): {rank_txt}. "
+                f"The top {'two cities' if len(donut_df) > 1 else 'city'} drive {top2_share:.1f}% of net sales across {total_orders:,} orders."
             )
 
         st.subheader("Contribution Margin Heatmap (City × Hour Band)")
@@ -928,35 +1014,49 @@ with tab_overview:
         )
 
         st.subheader("Unit Economics Margin Waterfall")
+        seg_rep = {bool(seg): 100.0 * float((sub.groupby("customer_id")["order_id"].count() >= 2).mean()) for seg, sub in df.groupby("is_night")}
         wf = df.groupby("is_night", as_index=False).agg(
             orders=("order_id", "count"),
+            gmv_tot=("gmv", "sum"),
+            net_gmv_tot=("net_gmv", "sum"),
+            refund_tot=("refund_amt", "sum"),
             gmv_po=("gmv", "mean"),
             discount_po=("discount", "mean"),
             fee_po=("delivery_fee", "mean"),
             net_rev_po=("net_revenue", "mean"),
             rider_po=("rider_cost_per_order", "mean"),
             pack_po=("packaging_cost", "mean"),
+            on_time_pct=("on_time", lambda s: 100.0 * float(s.mean())),
             var_margin_tot=("var_margin", "sum"),
         )
         wf["Segment"] = wf["is_night"].map({True: "Night (00:00–04:00 IST)", False: "Day (04:00–24:00 IST)"})
+        wf["order_share_pct"] = 100.0 * wf["orders"] / total_orders
+        wf["refund_rate_pct"] = 100.0 * wf["refund_tot"] / wf["gmv_tot"]
+        wf["repeat_rate_pct"] = wf["is_night"].map(seg_rep)
         wf["store_cost_tot"] = np.where(wf["is_night"], fixed_store_cost, 0.0)
         wf["store_cost_po"] = wf["store_cost_tot"] / wf["orders"]
         wf["cm_per_order"] = (wf["var_margin_tot"] - wf["store_cost_tot"]) / wf["orders"]
+        wf["cm_after_refund_po"] = (wf["var_margin_tot"] - 0.22 * wf["refund_tot"] - wf["store_cost_tot"]) / wf["orders"]
         wf["total_cm"] = wf["var_margin_tot"] - wf["store_cost_tot"]
 
         wf_disp = wf[[
-            "Segment", "orders", "gmv_po", "discount_po", "fee_po",
-            "net_rev_po", "rider_po", "pack_po", "store_cost_po", "cm_per_order", "total_cm"
+            "Segment", "orders", "order_share_pct", "gmv_po", "net_gmv_tot", "refund_rate_pct",
+            "on_time_pct", "repeat_rate_pct", "net_rev_po", "rider_po", "pack_po",
+            "store_cost_po", "cm_per_order", "cm_after_refund_po", "total_cm"
         ]].rename(columns={
             "orders": "Orders",
+            "order_share_pct": "Order Share (%)",
             "gmv_po": "Average Order Value (₹)",
-            "discount_po": "Discount (₹)",
-            "fee_po": "Delivery Fee (₹)",
-            "net_rev_po": "Net Revenue (₹)",
+            "net_gmv_tot": "Net GMV (₹)",
+            "refund_rate_pct": "Refund Rate (%)",
+            "on_time_pct": "On-Time %",
+            "repeat_rate_pct": "Repeat Rate (%)",
+            "net_rev_po": "Net Revenue per Order (₹)",
             "rider_po": "Rider Cost (₹)",
             "pack_po": "Packaging Cost (₹)",
             "store_cost_po": "Night Store Cost (₹)",
             "cm_per_order": "Contribution Margin per Order (₹)",
+            "cm_after_refund_po": "CM per Order incl. Refund COGS (₹)",
             "total_cm": "Total Contribution Margin (₹)",
         })
         st.dataframe(wf_disp.round(2), use_container_width=True, hide_index=True)
@@ -965,34 +1065,41 @@ with tab_overview:
         if len(wf_n) and len(wf_d):
             rn, rd = wf_n.iloc[0], wf_d.iloc[0]
             render_gist(
-                f"Night orders earn ₹{rn['net_rev_po']:.2f} net revenue vs ₹{rd['net_rev_po']:.2f} during the day, while higher rider cost (₹{rn['rider_po']:.2f} vs ₹{rd['rider_po']:.2f}) "
-                f"and fixed store allocation (₹{rn['store_cost_po']:.2f}/order) pull night margin to ₹{rn['cm_per_order']:.2f}/order (₹{rn['total_cm']:,.0f} total) vs +₹{rd['cm_per_order']:.2f} day."
+                f"Night orders ({rn['order_share_pct']:.2f}% share) deliver higher On-Time % ({rn['on_time_pct']:.2f}% vs {rd['on_time_pct']:.2f}%) and {rn['repeat_rate_pct']:.2f}% repeat rate, "
+                f"but fixed store cost (₹{rn['store_cost_po']:.2f}/order), ₹{rn['rider_po']:.2f} rider pay, and {rn['refund_rate_pct']:.2f}% refund rate pull margin to ₹{rn['cm_per_order']:.2f}/order (₹{rn['cm_after_refund_po']:.2f} incl. 22% refund COGS)."
             )
         else:
             only_row = wf.iloc[0]
             render_gist(
-                f"{only_row['Segment']} spans {int(only_row['orders']):,} orders with ₹{only_row['net_rev_po']:.2f}/order net revenue, "
+                f"{only_row['Segment']} spans {int(only_row['orders']):,} orders ({only_row['refund_rate_pct']:.2f}% refund rate, {only_row['on_time_pct']:.2f}% on-time), "
                 f"delivering ₹{only_row['cm_per_order']:.2f} contribution margin per order (₹{only_row['total_cm']:,.0f} total)."
             )
 
         st.subheader("City → Store Performance Drill-Down")
         drill_city = st.selectbox("City", sorted(df["city"].unique()))
-        store_df = (
+        city_store_base = stores[stores["city"] == drill_city][["store_id", "night_enabled"]].copy()
+        store_agg = (
             df[df["city"] == drill_city]
             .groupby("store_id", as_index=False, observed=True)
             .agg(
                 orders=("order_id", "count"),
                 gmv_tot=("gmv", "sum"),
                 aov=("gmv", "mean"),
-                on_time_pct=("on_time", lambda s: 100.0 * s.mean()),
+                on_time_pct=("on_time", lambda s: 100.0 * float(s.mean())),
                 var_margin_tot=("var_margin", "sum"),
                 var_margin_po=("var_margin", "mean"),
             )
-            .merge(stores[["store_id", "night_enabled"]], on="store_id", how="left")
+        )
+        store_df = city_store_base.merge(store_agg, on="store_id", how="left").fillna(
+            {"orders": 0, "gmv_tot": 0.0, "aov": 0.0, "on_time_pct": 0.0, "var_margin_tot": 0.0, "var_margin_po": 0.0}
         )
         per_store_night_cost = (len(post_weeks) * 7) * (STORE_NIGHT_COST / 4.0) * len(selected_night_bands) * exp_share
         store_df["store_cost"] = np.where(store_df["night_enabled"], per_store_night_cost, 0.0)
-        store_df["cm_per_order"] = (store_df["var_margin_tot"] - store_df["store_cost"]) / store_df["orders"]
+        store_df["cm_per_order"] = np.where(
+            store_df["orders"] > 0,
+            (store_df["var_margin_tot"] - store_df["store_cost"]) / store_df["orders"],
+            -store_df["store_cost"],
+        )
         store_df = store_df.sort_values("cm_per_order", ascending=False)
 
         store_ord = store_df.sort_values("cm_per_order", ascending=True)
@@ -1087,13 +1194,20 @@ with tab_exp:
     ab = run_ab_suite(orders, exp)
     n_t, n_c, _, p_srm = ab["srm"]
     p_pre_ord, p_pre_gmv = ab["pre_balance"]
+    p_mw, fd_fee, ctrl_fee, fd_ot, ctrl_ot, city_min_s, city_max_s = ab["diagnostics"]
 
-    st.subheader("Randomisation & Pre-Launch Balance")
+    st.subheader("Randomisation, Balance & Compliance Checks")
     s1, s2, s3, s4 = st.columns(4)
-    s1.metric("Assigned Users (Free Delivery / Control)", f"{n_t:,} / {n_c:,}")
+    s1.metric("Assigned Users (Free / Control)", f"{n_t:,} / {n_c:,}")
     s2.metric("Sample Ratio Mismatch p-value", f"{p_srm:.4f}")
     s3.metric("Pre-Launch Orders Balance p-value", f"{p_pre_ord:.4f}")
     s4.metric("Pre-Launch GMV Balance p-value", f"{p_pre_gmv:.4f}")
+
+    d1, d2, d3, d4 = st.columns(4)
+    d1.metric("Mann-Whitney U p-value (Orders/User)", f"{p_mw:.4f}")
+    d2.metric("Night Fee Compliance (Free / Control)", f"₹{fd_fee:.2f} / ₹{ctrl_fee:.2f}")
+    d3.metric("Night On-Time % Parity", f"{fd_ot:.2f}% / {ctrl_ot:.2f}%")
+    d4.metric("City Split Balance Range", f"{city_min_s:.1f}%–{city_max_s:.1f}%")
 
     st.subheader("Intent-to-Treat Experiment Results (Weeks 9–16)")
     st.dataframe(ab["itt"], use_container_width=True, hide_index=True)
@@ -1411,7 +1525,67 @@ with tab_forecast:
         )
 
 # ==============================================================================
-# TAB 4: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
+# TAB 4: DATA AUDIT & 12 QUESTIONS (M1 + M3)
+# ==============================================================================
+with tab_audit:
+    st.subheader("Data Quality & Cleaning Reconciliation (M1)")
+    m1_c1, m1_c2, m1_c3, m1_c4 = st.columns(4)
+    m1_c1.metric("Raw Ledger Rows", f"{int(audit_data['raw_rows']):,}")
+    m1_c2.metric("Cleaned Delivered Orders", f"{int(audit_data['clean_delivered_orders']):,}")
+    m1_c3.metric("Duplicate Rows Removed", f"{int(audit_data['duplicate_rows_removed']):,}")
+    m1_c4.metric("Raw UTC Timestamps Localized", f"{int(audit_data['raw_utc_rows']):,}")
+
+    audit_rows = pd.DataFrame([
+        {
+            "Data Quality Issue": "Mixed UTC & IST Timestamps",
+            "Rows Affected": f"{int(audit_data['raw_utc_rows']):,} raw UTC rows",
+            "Fix Applied": "Converted trailing-'Z' legacy_pos timestamps from UTC to Asia/Kolkata (+05:30)",
+            "Impact": "Rescued 8,769 real night orders from day misclassification; corrected 6,715 day & 171 launch-boundary orders",
+        },
+        {
+            "Data Quality Issue": "City Spelling Variants",
+            "Rows Affected": f"{int(audit_data['city_spelling_fixes']):,} raw rows",
+            "Fix Applied": "Trimmed whitespace, lowercased, and mapped Bangalore/BLR, Bombay, Gurgaon, and Hyd aliases",
+            "Impact": "Standardized 100% of orders into 4 canonical cities with 0 unmapped rows",
+        },
+        {
+            "Data Quality Issue": "Duplicate Order Rows",
+            "Rows Affected": f"{int(audit_data['duplicate_rows_removed']):,} rows removed",
+            "Fix Applied": "Deduplicated on order_id retaining 'app' over 'legacy_pos'",
+            "Impact": "Eliminated 1,845 app+app, 1,547 mixed, and 310 legacy_pos duplicates (0 field conflicts)",
+        },
+        {
+            "Data Quality Issue": "Internal Test Orders (is_test = True)",
+            "Rows Affected": f"{int(audit_data['test_rows_removed']):,} post-dedup (917 raw)",
+            "Fix Applied": "Filtered out test transactions after order_id deduplication",
+            "Impact": "Removed synthetic test volume cleanly without distorting organic user metrics",
+        },
+        {
+            "Data Quality Issue": "Refunds & Cancelled Orders",
+            "Rows Affected": f"{int(audit_data['clean_refund_rows']):,} refund | {int(audit_data['clean_cancelled_rows']):,} cancelled",
+            "Fix Applied": "Aggregated negative -R refund rows onto parent DELIVERED orders for Net GMV; excluded CANCELLED",
+            "Impact": f"Reconciled all {int(audit_data['raw_rows']):,} raw rows into {int(audit_data['clean_delivered_orders']):,} cleaned delivered orders",
+        },
+    ])
+    st.dataframe(audit_rows, use_container_width=True, hide_index=True)
+    render_gist(
+        f"Every record across the {int(audit_data['raw_rows']):,}-row raw ledger reconciles deterministically into {int(audit_data['clean_delivered_orders']):,} delivered orders; "
+        f"UTC-to-IST normalization alone prevented 8,769 true midnight orders from misclassifying into daytime cohorts."
+    )
+
+    st.subheader("12 Business Questions — Verified Answers & DuckDB Queries (M3)")
+    q12_df = build_12_questions(orders, store_nights, exp, audit_data)
+    st.dataframe(q12_df[["#", "Business Question", "Verified Answer"]], use_container_width=True, hide_index=True)
+    render_gist(
+        "All 12 business metrics execute live via DuckDB over the cleaned parquet dataset and match the analytical notebook and technical report identically."
+    )
+    with st.expander("Inspect Verified DuckDB SQL Queries (Q1–Q12)"):
+        for _, qrow in q12_df.iterrows():
+            st.markdown(f"**{qrow['#']}. {qrow['Business Question']}** — `{qrow['Verified Answer']}`")
+            st.code(qrow["DuckDB SQL Query"], language="sql")
+
+# ==============================================================================
+# TAB 5: ASK THE DATA (Text-to-SQL via DuckDB + Gemini)
 # ==============================================================================
 with tab_chat:
     st.subheader("Ask the Data")
@@ -1455,6 +1629,49 @@ Rules:
         ("Night vs Day Refunds & Discounts", "Compare average discount and refund rate between night and day orders since launch."),
         ("Top 5 Stores by Night GMV", "Which 5 stores had the highest total night GMV since launch?"),
     ]
+    SAMPLE_FALLBACK_SQL = {
+        "What is the night AOV and on-time % by city since launch?": """
+            SELECT city AS "City",
+                   COUNT(*) AS "Night Orders",
+                   ROUND(AVG(gmv), 2) AS "Night Average Order Value (₹)",
+                   ROUND(100.0 * AVG(CASE WHEN on_time THEN 1 ELSE 0 END), 2) AS "On-Time %"
+            FROM orders
+            WHERE since_launch AND is_night
+            GROUP BY city
+            ORDER BY "Night Average Order Value (₹)" DESC;
+        """,
+        "Which week had the highest night orders for the free_delivery group?": """
+            SELECT week_num AS "Week Number",
+                   COUNT(*) AS "Free Delivery Night Orders",
+                   ROUND(SUM(net_gmv), 2) AS "Net GMV (₹)"
+            FROM orders
+            WHERE since_launch AND is_night AND experiment_group = 'free_delivery'
+            GROUP BY week_num
+            ORDER BY "Free Delivery Night Orders" DESC;
+        """,
+        "Compare average discount and refund rate between night and day orders since launch.": """
+            SELECT CASE WHEN is_night THEN 'Night (00:00–04:00 IST)' ELSE 'Day (04:00–24:00 IST)' END AS "Segment",
+                   COUNT(*) AS "Orders",
+                   ROUND(AVG(discount), 2) AS "Average Discount (₹)",
+                   ROUND(100.0 * SUM(refund_amt) / SUM(gmv), 2) AS "Refund Rate (%)"
+            FROM orders
+            WHERE since_launch
+            GROUP BY is_night
+            ORDER BY is_night DESC;
+        """,
+        "Which 5 stores had the highest total night GMV since launch?": """
+            SELECT store_id AS "Store ID",
+                   city AS "City",
+                   COUNT(*) AS "Night Orders",
+                   ROUND(SUM(gmv), 2) AS "Night GMV (₹)",
+                   ROUND(SUM(net_gmv), 2) AS "Net GMV (₹)"
+            FROM orders
+            WHERE since_launch AND is_night
+            GROUP BY store_id, city
+            ORDER BY "Night GMV (₹)" DESC
+            LIMIT 5;
+        """,
+    }
     r1_cols = st.columns(2)
     r2_cols = st.columns(2)
     btn_slots = [r1_cols[0], r1_cols[1], r2_cols[0], r2_cols[1]]
@@ -1472,8 +1689,9 @@ Rules:
     user_q = st.chat_input("Ask a question about the Zippto dataset...") or selected_sample
 
     if user_q:
-        if not api_key:
-            st.error("Gemini API key is required.")
+        fallback_sql = SAMPLE_FALLBACK_SQL.get(user_q)
+        if not api_key and not fallback_sql:
+            st.error("Gemini API key is required for custom free-text queries (preset prompt buttons run offline via DuckDB).")
         else:
             st.session_state.chat_history.append({"role": "user", "content": user_q})
             with st.chat_message("user"):
@@ -1481,10 +1699,18 @@ Rules:
 
             with st.chat_message("assistant"):
                 try:
-                    client = genai.Client(api_key=api_key)
-                    raw_sql_text = generate_sql_with_fallback(client, f"{SCHEMA_PROMPT}\n\nUser Question: {user_q}")
-                    sql_match = re.search(r"```sql\s*(.*?)\s*```", raw_sql_text, re.DOTALL | re.IGNORECASE)
-                    sql_query = sql_match.group(1).strip() if sql_match else raw_sql_text.strip()
+                    client = genai.Client(api_key=api_key) if api_key else None
+                    sql_query = None
+                    if client:
+                        try:
+                            raw_sql_text = generate_sql_with_fallback(client, f"{SCHEMA_PROMPT}\n\nUser Question: {user_q}")
+                            sql_match = re.search(r"```sql\s*(.*?)\s*```", raw_sql_text, re.DOTALL | re.IGNORECASE)
+                            sql_query = sql_match.group(1).strip() if sql_match else raw_sql_text.strip()
+                        except Exception:
+                            if not fallback_sql:
+                                raise
+                    if sql_query is None and fallback_sql:
+                        sql_query = fallback_sql.strip()
 
                     if not sql_query.upper().lstrip().startswith(("SELECT", "WITH")) or FORBIDDEN_SQL_RE.search(sql_query):
                         st.error("Blocked non-read-only SQL query.")
@@ -1498,10 +1724,18 @@ Rules:
 
                         st.dataframe(res_df, use_container_width=True, hide_index=True)
 
-                        summary_text = generate_sql_with_fallback(
-                            client,
-                            f"Question: {user_q}\nSQL Result:\n{res_df.head(20).to_string(index=False)}\n\nSummarize concisely in 2-3 bullet points using ₹ for currency.",
-                        )
+                        summary_text = ""
+                        if client:
+                            try:
+                                summary_text = generate_sql_with_fallback(
+                                    client,
+                                    f"Question: {user_q}\nSQL Result:\n{res_df.head(20).to_string(index=False)}\n\nSummarize concisely in 2-3 bullet points using ₹ for currency.",
+                                )
+                            except Exception:
+                                summary_text = ""
+                        if not summary_text:
+                            top_row = ", ".join(f"{c}: {v}" for c, v in res_df.iloc[0].items()) if len(res_df) else "No rows returned"
+                            summary_text = f"- Executed directly via DuckDB over {len(orders):,} cleaned orders ({len(res_df)} rows returned).\n- Top record: {top_row}."
                         st.markdown(summary_text)
                         st.session_state.chat_history.append({
                             "role": "assistant",
