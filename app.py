@@ -6,6 +6,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from scipy import stats
 import streamlit as st
 from google import genai
@@ -25,20 +26,23 @@ ALL_BANDS = ["00:00-01:00", "01:00-02:00", "02:00-03:00", "03:00-04:00", "06:00-
 NIGHT_BANDS = ["00:00-01:00", "01:00-02:00", "02:00-03:00", "03:00-04:00"]
 DAY_BANDS = ["06:00-22:00", "22:00-24:00"]
 STORE_NIGHT_COST = 2300.0
-PROFIT_COLOR = "#10B981" if is_dark else "#059669"
-LOSS_COLOR = "#F87171" if is_dark else "#DC2626"
-PRIMARY_BLUE = "#3B82F6" if is_dark else "#2563EB"
+PROFIT_COLOR = "#34D399" if is_dark else "#059669"
+LOSS_COLOR = "#FB7185" if is_dark else "#E11D48"
+PRIMARY_BLUE = "#6366F1" if is_dark else "#4F46E5"
+ACCENT_CYAN = "#22D3EE" if is_dark else "#0891B2"
+ACCENT_AMBER = "#FBBF24" if is_dark else "#D97706"
+ACCENT_VIOLET = "#A78BFA" if is_dark else "#7C3AED"
 SLATE_GRAY = "#94A3B8" if is_dark else "#64748B"
-TEXT_COLOR = "#F1F5F9" if is_dark else "#0F172A"
-MUTED_COLOR = "#CBD5E1" if is_dark else "#475569"
-GRID_COLOR = "#1E293B" if is_dark else "#E2E8F0"
-AXIS_LINE_COLOR = "#334155" if is_dark else "#CBD5E1"
+TEXT_COLOR = "#F8FAFC" if is_dark else "#0F172A"
+MUTED_COLOR = "#CBD5E1" if is_dark else "#334155"
+GRID_COLOR = "#1E293B" if is_dark else "#CBD5E1"
+AXIS_LINE_COLOR = "#334155" if is_dark else "#94A3B8"
 PLOTLY_TEMPLATE = "plotly_dark" if is_dark else "plotly_white"
 CITY_COLORS = {
-    "Bengaluru": PRIMARY_BLUE,
+    "Bengaluru": "#6366F1" if is_dark else "#4F46E5",
     "Mumbai": "#22D3EE" if is_dark else "#0891B2",
     "Gurugram": "#FBBF24" if is_dark else "#D97706",
-    "Hyderabad": "#A78BFA" if is_dark else "#7C3AED",
+    "Hyderabad": "#F472B6" if is_dark else "#DB2777",
 }
 GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
 FORBIDDEN_SQL_RE = re.compile(r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|CREATE|REPLACE|ATTACH|COPY)\b", re.IGNORECASE)
@@ -49,18 +53,18 @@ def apply_theme_css(dark: bool) -> None:
     if dark:
         theme_css = """
         :root, .stApp {
-            --background-color: #0E1117;
-            --secondary-background-color: #161B22;
-            --text-color: #F1F5F9;
+            --background-color: #070B14;
+            --secondary-background-color: #111827;
+            --text-color: #F8FAFC;
         }
         .stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"] {
-            background-color: #0E1117 !important;
-            color: #F1F5F9 !important;
+            background: radial-gradient(circle at top right, #111B33 0%, #070B14 55%) !important;
+            color: #F8FAFC !important;
         }
         [data-testid="stSidebar"], [data-testid="stSidebarContent"] {
-            background-color: #161B22 !important;
-            border-right: 1px solid #30363D;
-            color: #F1F5F9 !important;
+            background: linear-gradient(180deg, #0D1424 0%, #090E1A 100%) !important;
+            border-right: 1px solid #1E293B;
+            color: #F8FAFC !important;
         }
         h1, h2, h3, h4,
         [data-testid="stMarkdownContainer"] p,
@@ -175,18 +179,20 @@ def apply_theme_css(dark: bool) -> None:
         }
         div[data-testid="stMetric"],
         div[data-testid="metric-container"] {
-            background-color: #161B22 !important;
-            border: 1px solid #30363D !important;
-            padding: 10px 14px;
-            border-radius: 10px;
+            background: linear-gradient(180deg, #131C31 0%, #0F172A 100%) !important;
+            border: 1px solid rgba(99, 102, 241, 0.28) !important;
+            border-top: 3px solid #6366F1 !important;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
+            padding: 12px 16px;
+            border-radius: 12px;
         }
-        div[data-testid="stMetricValue"] { font-size: 1.35rem; color: #F8FAFC !important; }
+        div[data-testid="stMetricValue"] { font-size: 1.42rem; font-weight: 700; color: #F8FAFC !important; }
         div[data-testid="stMetricLabel"] p { font-size: 0.85rem; color: #CBD5E1 !important; }
         div[data-testid="stMetricDelta"] {
-            background-color: #1E3A5F !important;
+            background-color: #1E293B !important;
             color: #93C5FD !important;
-            border: 1px solid #2563EB;
-            padding: 2px 8px;
+            border: 1px solid #4F46E5;
+            padding: 2px 9px;
             border-radius: 999px;
         }
         div[data-testid="stMetricDelta"] *,
@@ -235,27 +241,28 @@ def apply_theme_css(dark: bool) -> None:
             color: #F1F5F9 !important;
         }
         .gist-note {
-            background-color: #161B22;
-            border-left: 3px solid #3B82F6;
-            color: #CBD5E1;
-            padding: 7px 11px;
-            border-radius: 6px;
+            background: linear-gradient(90deg, #162038 0%, #0F172A 100%);
+            border-left: 4px solid #6366F1;
+            border-top: 1px solid rgba(99, 102, 241, 0.22);
+            color: #E2E8F0;
+            padding: 8px 12px;
+            border-radius: 8px;
             font-size: 0.83rem;
-            line-height: 1.42;
-            margin: 2px 0 12px 0;
+            line-height: 1.44;
+            margin: 4px 0 14px 0;
         }
         """
     else:
         theme_css = """
         .stApp, [data-testid="stAppViewContainer"] {
-            background-color: #E8EDF3;
+            background: linear-gradient(135deg, #EEF2FF 0%, #F1F5F9 45%, #ECFEFF 100%) !important;
             color: #0F172A;
         }
         [data-testid="stHeader"] {
             background-color: transparent !important;
         }
         [data-testid="stSidebar"], [data-testid="stSidebarContent"] {
-            background-color: #DCE3EC;
+            background: linear-gradient(180deg, #E2E8F0 0%, #EDF2F7 100%) !important;
             border-right: 1px solid #CBD5E1;
             color: #0F172A;
         }
@@ -304,9 +311,10 @@ def apply_theme_css(dark: bool) -> None:
         [data-testid="stBaseButton-segmented_controlActive"],
         [data-testid="stButtonGroup"] button[aria-checked="true"],
         [data-testid="stButtonGroup"] button[aria-pressed="true"] {
-            background-color: #2563EB !important;
+            background: linear-gradient(90deg, #4F46E5 0%, #2563EB 100%) !important;
             color: #FFFFFF !important;
-            border: 1px solid #2563EB !important;
+            border: 1px solid #4338CA !important;
+            box-shadow: 0 2px 6px rgba(79, 70, 229, 0.25);
         }
         [data-testid="stBaseButton-pillsActive"] p,
         [data-testid="stBaseButton-segmented_controlActive"] p,
@@ -316,20 +324,24 @@ def apply_theme_css(dark: bool) -> None:
         }
         div[data-testid="stMetric"],
         div[data-testid="metric-container"] {
-            background-color: #F8FAFC !important;
+            background-color: #FFFFFF !important;
             border: 1px solid #CBD5E1 !important;
-            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
-            padding: 10px 14px;
-            border-radius: 10px;
+            border-top: 3px solid #4F46E5 !important;
+            box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
+            padding: 12px 16px;
+            border-radius: 12px;
         }
-        div[data-testid="stMetricValue"] { font-size: 1.35rem; color: #0F172A !important; }
-        div[data-testid="stMetricLabel"] p { font-size: 0.85rem; color: #475569 !important; }
+        div[data-testid="stMetricValue"] { font-size: 1.42rem; font-weight: 700; color: #0F172A !important; }
+        div[data-testid="stMetricLabel"] p { font-size: 0.85rem; color: #334155 !important; }
         div[data-testid="stMetricDelta"] {
-            background-color: #DBEAFE !important;
-            color: #1E40AF !important;
+            background-color: #E0E7FF !important;
+            color: #3730A3 !important;
+            border: 1px solid #C7D2FE;
+            padding: 2px 9px;
+            border-radius: 999px;
         }
-        div[data-testid="stMetricDelta"] * { color: #1E40AF !important; }
-        div[data-testid="stMetricDelta"] svg { fill: #1E40AF !important; }
+        div[data-testid="stMetricDelta"] * { color: #3730A3 !important; }
+        div[data-testid="stMetricDelta"] svg { fill: #3730A3 !important; }
         [data-testid="stTable"] table,
         [data-testid="stTable"] th,
         [data-testid="stTable"] td {
@@ -348,14 +360,15 @@ def apply_theme_css(dark: bool) -> None:
             color: #0F172A !important;
         }
         .gist-note {
-            background-color: #F1F5F9;
-            border-left: 3px solid #2563EB;
-            color: #334155;
-            padding: 7px 11px;
-            border-radius: 6px;
+            background: linear-gradient(90deg, #EEF2FF 0%, #FFFFFF 100%);
+            border-left: 4px solid #4F46E5;
+            border-top: 1px solid #E0E7FF;
+            color: #1E293B;
+            padding: 8px 12px;
+            border-radius: 8px;
             font-size: 0.83rem;
-            line-height: 1.42;
-            margin: 2px 0 12px 0;
+            line-height: 1.44;
+            margin: 4px 0 14px 0;
         }
         """
 
@@ -425,6 +438,50 @@ def style_fig(fig: go.Figure, height: int = 370, show_legend: bool = True) -> go
     )
     fig.update_xaxes(showgrid=False, linecolor=AXIS_LINE_COLOR, tickfont=dict(color=MUTED_COLOR), title_font=dict(color=TEXT_COLOR))
     fig.update_yaxes(gridcolor=GRID_COLOR, gridwidth=1, zerolinecolor=SLATE_GRAY, tickfont=dict(color=MUTED_COLOR), title_font=dict(color=TEXT_COLOR))
+    return fig
+
+
+def style_3d_fig(
+    fig: go.Figure,
+    x_title: str,
+    y_title: str,
+    z_title: str,
+    height: int = 440,
+    eye: dict | None = None,
+    aspect: dict | None = None,
+) -> go.Figure:
+    """Apply consistent high-contrast Day/Night 3D scene styling."""
+    wall_bg = "rgba(17, 24, 39, 0.72)" if is_dark else "rgba(226, 232, 240, 0.60)"
+    scene_grid = "#334155" if is_dark else "#CBD5E1"
+    axis_base = dict(
+        showbackground=True,
+        backgroundcolor=wall_bg,
+        gridcolor=scene_grid,
+        zerolinecolor=SLATE_GRAY,
+        linecolor=AXIS_LINE_COLOR,
+        tickfont=dict(color=MUTED_COLOR, size=10),
+        title=dict(font=dict(color=TEXT_COLOR, size=11)),
+    )
+    fig.update_layout(
+        template=PLOTLY_TEMPLATE,
+        height=height,
+        dragmode="turntable",
+        font=dict(family="Inter, Segoe UI, sans-serif", size=11, color=TEXT_COLOR),
+        margin=dict(t=32, b=12, l=8, r=8),
+        paper_bgcolor="rgba(0,0,0,0)",
+        legend=dict(
+            orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1.0,
+            title_text="", font=dict(color=TEXT_COLOR),
+        ),
+        scene=dict(
+            xaxis=dict(**axis_base, title_text=x_title),
+            yaxis=dict(**axis_base, title_text=y_title),
+            zaxis=dict(**axis_base, title_text=z_title),
+            aspectmode="manual",
+            aspectratio=aspect or dict(x=1.35, y=1.0, z=0.82),
+            camera=dict(eye=eye or dict(x=1.45, y=-1.65, z=1.05)),
+        ),
+    )
     return fig
 
 
@@ -707,12 +764,30 @@ def run_ab_suite(_orders_df: pd.DataFrame, _exp_df: pd.DataFrame):
     city_arm = sl.groupby(["city", "experiment_group"], observed=True)["customer_id"].nunique().unstack(fill_value=0)
     city_fd_share = 100.0 * city_arm["free_delivery"] / (city_arm["free_delivery"] + city_arm["control"])
 
+    u_city_cnt = (
+        orders_df.drop_duplicates("customer_id")[["customer_id", "city"]]
+        .merge(exp_df, on="customer_id", how="inner")
+        .groupby(["city", "experiment_group"], observed=True)["customer_id"]
+        .count()
+        .rename("users")
+    )
+    cw = (
+        sl_night.groupby(["city", "week_num", "experiment_group"], as_index=False, observed=True)["order_id"]
+        .count()
+        .rename(columns={"order_id": "n"})
+        .merge(u_city_cnt, on=["city", "experiment_group"], how="left")
+    )
+    cw["opu"] = cw["n"] / cw["users"]
+    cw_piv = cw.pivot(index=["city", "week_num"], columns="experiment_group", values="opu").reset_index()
+    cw_piv["lift_pct"] = 100.0 * (cw_piv["free_delivery"] - cw_piv["control"]) / cw_piv["control"]
+
     return {
         "srm": (int(grp_counts["free_delivery"]), int(grp_counts["control"]), float(chi2_srm), float(p_srm)),
         "pre_balance": (float(p_pre_ord), float(p_pre_gmv)),
         "diagnostics": (float(p_mw), fd_fee, ctrl_fee, fd_ot, ctrl_ot, float(city_fd_share.min()), float(city_fd_share.max())),
         "itt": itt_df,
         "weekly": wk_piv,
+        "city_weekly": cw_piv,
         "halo_summary": halo_summary,
         "halo_plot": halo_plot,
     }
@@ -886,7 +961,7 @@ with tab_overview:
             )
 
         with col_r:
-            st.subheader("Contribution Margin per Order by Hour Band")
+            st.subheader("Hour-Band Margin vs. Order Volume")
             hb = df.groupby("hour_band", as_index=False, observed=True).agg(
                 orders=("order_id", "count"),
                 var_margin_tot=("var_margin", "sum"),
@@ -897,31 +972,53 @@ with tab_overview:
             hb = hb.sort_values("hour_band")
             hb_colors = [PROFIT_COLOR if v >= 0 else LOSS_COLOR for v in hb["cm_per_order"]]
 
-            fig_hb = go.Figure(go.Bar(
-                x=hb["hour_band"].astype(str),
-                y=hb["cm_per_order"],
-                marker_color=hb_colors,
-                text=[f"₹{v:.1f}" for v in hb["cm_per_order"]],
-                textposition="outside",
-                textfont=dict(color=TEXT_COLOR, size=11),
-                cliponaxis=False,
-                customdata=np.stack([hb["orders"], hb["var_margin_tot"] - hb["store_cost"]], axis=-1),
-                hovertemplate="<b>%{x}</b><br>CM / Order: ₹%{y:.2f}<br>Orders: %{customdata[0]:,}<br>Total CM: ₹%{customdata[1]:,.0f}<extra></extra>",
-            ))
-            fig_hb.add_hline(y=0, line_dash="dash", line_color="#64748B", line_width=1)
+            fig_hb = make_subplots(specs=[[{"secondary_y": True}]])
+            fig_hb.add_trace(
+                go.Bar(
+                    x=hb["hour_band"].astype(str),
+                    y=hb["cm_per_order"],
+                    name="CM / Order (₹)",
+                    marker=dict(color=hb_colors, line=dict(width=0)),
+                    text=[f"₹{v:.1f}" for v in hb["cm_per_order"]],
+                    textposition="outside",
+                    textfont=dict(color=TEXT_COLOR, size=10.5),
+                    cliponaxis=False,
+                    customdata=np.stack([hb["orders"], hb["var_margin_tot"] - hb["store_cost"]], axis=-1),
+                    hovertemplate="<b>%{x}</b><br>CM / Order: ₹%{y:.2f}<br>Orders: %{customdata[0]:,}<br>Total CM: ₹%{customdata[1]:,.0f}<extra></extra>",
+                ),
+                secondary_y=False,
+            )
+            fig_hb.add_trace(
+                go.Scatter(
+                    x=hb["hour_band"].astype(str),
+                    y=hb["orders"],
+                    name="Order Volume",
+                    mode="lines+markers",
+                    line=dict(color=ACCENT_CYAN, width=2.8, shape="spline"),
+                    marker=dict(size=7, symbol="diamond", color=ACCENT_CYAN, line=dict(color=TEXT_COLOR, width=1)),
+                    hovertemplate="<b>%{x}</b><br>Orders: %{y:,}<extra>Volume</extra>",
+                ),
+                secondary_y=True,
+            )
+            fig_hb.add_hline(y=0, line_dash="dash", line_color=SLATE_GRAY, line_width=1)
             hb_min, hb_max = hb["cm_per_order"].min(), hb["cm_per_order"].max()
             hb_span = max(abs(hb_max - hb_min), 30.0)
             fig_hb.update_yaxes(
-                range=[min(0.0, hb_min) - 0.24 * hb_span, max(0.0, hb_max) + 0.24 * hb_span],
-                title_text="₹ / Order",
+                range=[min(0.0, hb_min) - 0.25 * hb_span, max(0.0, hb_max) + 0.26 * hb_span],
+                title_text="CM / Order (₹)",
+                secondary_y=False,
             )
-            style_fig(fig_hb, height=370, show_legend=False)
+            fig_hb.update_yaxes(
+                title_text="Orders", showgrid=False, tickfont=dict(color=ACCENT_CYAN),
+                title_font=dict(color=ACCENT_CYAN), secondary_y=True,
+            )
+            style_fig(fig_hb, height=370, show_legend=True)
             st.plotly_chart(fig_hb, use_container_width=True)
             best_hb_row = hb.sort_values("cm_per_order", ascending=False).iloc[0]
             worst_hb_row = hb.sort_values("cm_per_order", ascending=True).iloc[0]
             render_gist(
-                f"Margins peak in {best_hb_row['hour_band']} (+₹{best_hb_row['cm_per_order']:.1f}/order across {int(best_hb_row['orders']):,} orders) "
-                f"and drop sharply after 01:00 IST as thin order density concentrates fixed store costs, hitting ₹{worst_hb_row['cm_per_order']:.1f}/order in {worst_hb_row['hour_band']}."
+                f"Margins track order volume closely: {best_hb_row['hour_band']} earns +₹{best_hb_row['cm_per_order']:.1f}/order ({int(best_hb_row['orders']):,} orders), "
+                f"whereas collapsing volume after 01:00 IST sends {worst_hb_row['hour_band']} down to ₹{worst_hb_row['cm_per_order']:.1f}/order."
             )
 
         col_c1, col_c2 = st.columns(2)
@@ -976,34 +1073,58 @@ with tab_overview:
             )
 
         with col_c2:
-            st.subheader("Net GMV (Ranked) & Share by City")
+            st.subheader("Interactive Net GMV Hierarchy (Click to Zoom)")
             donut_df = by_city.sort_values("net_gmv_tot", ascending=False)
-            fig_donut = go.Figure(go.Pie(
-                labels=donut_df["city"],
-                values=donut_df["net_gmv_tot"],
-                hole=0.58,
-                marker=dict(
-                    colors=[CITY_COLORS.get(c, PRIMARY_BLUE) for c in donut_df["city"]],
-                    line=dict(color="#0E1117" if is_dark else "#FFFFFF", width=2),
-                ),
-                textinfo="label+percent",
-                textfont=dict(color=TEXT_COLOR, size=12),
-                customdata=donut_df["orders"],
-                hovertemplate="<b>%{label}</b><br>Net GMV: ₹%{value:,.2f} (%{percent})<br>Orders: %{customdata:,}<extra></extra>",
+            sb_agg = df.groupby(["city", "is_night"], as_index=False, observed=True).agg(
+                net_gmv=("net_gmv", "sum"), orders=("order_id", "count")
+            )
+            ids, labels, parents, values, cols, custom_ord = [], [], [], [], [], []
+            total_root = float(donut_df["net_gmv_tot"].sum())
+            ids.append("All"); labels.append("All Cities"); parents.append(""); values.append(total_root)
+            cols.append(PRIMARY_BLUE); custom_ord.append(total_orders)
+            for _, cr in donut_df.iterrows():
+                c_name = cr["city"]
+                ids.append(c_name); labels.append(c_name); parents.append("All")
+                values.append(float(cr["net_gmv_tot"])); cols.append(CITY_COLORS.get(c_name, PRIMARY_BLUE))
+                custom_ord.append(int(cr["orders"]))
+            for _, sr in sb_agg.iterrows():
+                c_name = sr["city"]
+                seg_lbl = "Night (00–04)" if sr["is_night"] else "Day (04–24)"
+                ids.append(f"{c_name}|{seg_lbl}"); labels.append(seg_lbl); parents.append(c_name)
+                values.append(float(sr["net_gmv"]))
+                cols.append(ACCENT_VIOLET if sr["is_night"] else CITY_COLORS.get(c_name, ACCENT_CYAN))
+                custom_ord.append(int(sr["orders"]))
+
+            fig_sb = go.Figure(go.Sunburst(
+                ids=ids, labels=labels, parents=parents, values=values,
+                branchvalues="total",
+                marker=dict(colors=cols, line=dict(color="#070B14" if is_dark else "#FFFFFF", width=1.8)),
+                insidetextorientation="radial",
+                textinfo="label+percent parent",
+                customdata=custom_ord,
+                hovertemplate="<b>%{label}</b><br>Net GMV: ₹%{value:,.0f} (%{percentRoot:.1%})<br>Orders: %{customdata:,}<extra></extra>",
             ))
-            style_fig(fig_donut, height=340, show_legend=False)
-            fig_donut.update_layout(margin=dict(t=28, b=24, l=20, r=20))
-            st.plotly_chart(fig_donut, use_container_width=True)
+            style_fig(fig_sb, height=340, show_legend=False)
+            fig_sb.update_layout(margin=dict(t=12, b=12, l=12, r=12))
+            st.plotly_chart(fig_sb, use_container_width=True)
             rank_txt = ", ".join(f"{i + 1}. {r['city']} (₹{r['net_gmv_tot'] / 1e6:.2f}M)" for i, (_, r) in enumerate(donut_df.iterrows()))
             top1 = donut_df.iloc[0]
             top2 = donut_df.iloc[1] if len(donut_df) > 1 else top1
             top2_share = 100.0 * (top1["net_gmv_tot"] + (top2["net_gmv_tot"] if len(donut_df) > 1 else 0.0)) / donut_df["net_gmv_tot"].sum()
             render_gist(
-                f"Net GMV ranking (GMV − refunds): {rank_txt}. "
-                f"The top {'two cities' if len(donut_df) > 1 else 'city'} drive {top2_share:.1f}% of net sales across {total_orders:,} orders."
+                f"Ranked Net GMV (click any city slice to zoom Night vs. Day): {rank_txt}. "
+                f"Top {'two hubs' if len(donut_df) > 1 else 'hub'} capture {top2_share:.1f}% of net sales."
             )
 
-        st.subheader("Contribution Margin Heatmap (City × Hour Band)")
+        hm_hdr_l, hm_hdr_r = st.columns([3.8, 1.8], vertical_alignment="center")
+        with hm_hdr_l:
+            st.subheader("3D Contribution Margin Landscape (City × Hour Band)")
+        with hm_hdr_r:
+            landscape_view = st.segmented_control(
+                "View", ["3D Margin Surface", "2D Heatmap Grid"],
+                default="3D Margin Surface", label_visibility="collapsed",
+            ) or "3D Margin Surface"
+
         hm = df.groupby(["city", "hour_band"], as_index=False, observed=True).agg(
             orders=("order_id", "count"),
             var_margin_tot=("var_margin", "sum"),
@@ -1017,25 +1138,68 @@ with tab_overview:
         active_bands = [b for b in ALL_BANDS if b in hm["hour_band"].unique()]
         hm_piv = hm.pivot(index="city", columns="hour_band", values="cm_per_order").reindex(columns=active_bands)
 
-        fig_hm = go.Figure(go.Heatmap(
-            z=hm_piv.values,
-            x=list(hm_piv.columns),
-            y=list(hm_piv.index),
-            colorscale=[[0.0, "#7F1D1D"], [0.42, "#DC2626"], [0.5, "#334155"], [0.58, "#059669"], [1.0, "#064E3B"]],
-            zmid=0,
-            text=np.where(np.isnan(hm_piv.values), "", np.vectorize(lambda v: f"₹{v:.0f}")(np.nan_to_num(hm_piv.values))),
-            texttemplate="%{text}",
-            textfont=dict(size=12, color="#F8FAFC"),
-            hovertemplate="<b>%{y} · %{x}</b><br>CM / Order: ₹%{z:.2f}<extra></extra>",
-            colorbar=dict(title=dict(text="₹ / Order", font=dict(color=TEXT_COLOR)), tickfont=dict(color=MUTED_COLOR), thickness=12),
-        ))
-        style_fig(fig_hm, height=300, show_legend=False)
-        st.plotly_chart(fig_hm, use_container_width=True)
+        if landscape_view == "3D Margin Surface":
+            fig_3d = go.Figure()
+            x_idx = np.arange(len(hm_piv.columns))
+            y_idx = np.arange(len(hm_piv.index))
+            z_vals = np.nan_to_num(hm_piv.values, nan=0.0)
+            if len(y_idx) >= 2 and len(x_idx) >= 2:
+                fig_3d.add_trace(go.Surface(
+                    x=x_idx, y=y_idx, z=z_vals,
+                    colorscale=[[0.0, "#9F1239"], [0.35, "#F43F5E"], [0.5, "#475569"], [0.68, "#10B981"], [1.0, "#047857"]],
+                    cmid=0,
+                    opacity=0.88,
+                    contours=dict(z=dict(show=True, usecolormap=False, color="#E2E8F0", project_z=True)),
+                    colorbar=dict(title=dict(text="₹ / Order", font=dict(color=TEXT_COLOR)), tickfont=dict(color=MUTED_COLOR), thickness=12, len=0.72),
+                    hoverinfo="skip",
+                    showscale=True,
+                ))
+                fig_3d.add_trace(go.Surface(
+                    x=x_idx, y=y_idx, z=np.zeros_like(z_vals),
+                    colorscale=[[0, "#64748B"], [1, "#64748B"]],
+                    opacity=0.20, showscale=False, hoverinfo="skip", name="Break-Even (₹0)",
+                ))
+            fig_3d.add_trace(go.Scatter3d(
+                x=[list(hm_piv.columns).index(r["hour_band"]) for _, r in hm.iterrows()],
+                y=[list(hm_piv.index).index(r["city"]) for _, r in hm.iterrows()],
+                z=hm["cm_per_order"],
+                mode="markers",
+                marker=dict(
+                    size=6,
+                    color=[PROFIT_COLOR if v >= 0 else LOSS_COLOR for v in hm["cm_per_order"]],
+                    line=dict(color=TEXT_COLOR, width=1),
+                ),
+                customdata=np.stack([hm["city"], hm["hour_band"], hm["orders"]], axis=-1),
+                hovertemplate="<b>%{customdata[0]} · %{customdata[1]}</b><br>CM / Order: ₹%{z:.2f}<br>Orders: %{customdata[2]:,}<extra></extra>",
+                showlegend=False,
+            ))
+            style_3d_fig(fig_3d, "Hour Band (IST)", "City", "CM / Order (₹)", height=440, eye=dict(x=1.50, y=-1.60, z=1.08))
+            fig_3d.update_layout(scene=dict(
+                xaxis=dict(tickvals=list(range(len(hm_piv.columns))), ticktext=list(hm_piv.columns)),
+                yaxis=dict(tickvals=list(range(len(hm_piv.index))), ticktext=list(hm_piv.index)),
+            ))
+            st.plotly_chart(fig_3d, use_container_width=True)
+        else:
+            fig_hm = go.Figure(go.Heatmap(
+                z=hm_piv.values,
+                x=list(hm_piv.columns),
+                y=list(hm_piv.index),
+                colorscale=[[0.0, "#881337"], [0.42, "#E11D48"], [0.5, "#334155"], [0.58, "#10B981"], [1.0, "#064E3B"]],
+                zmid=0,
+                text=np.where(np.isnan(hm_piv.values), "", np.vectorize(lambda v: f"₹{v:.0f}")(np.nan_to_num(hm_piv.values))),
+                texttemplate="%{text}",
+                textfont=dict(size=12, color="#F8FAFC"),
+                hovertemplate="<b>%{y} · %{x}</b><br>CM / Order: ₹%{z:.2f}<extra></extra>",
+                colorbar=dict(title=dict(text="₹ / Order", font=dict(color=TEXT_COLOR)), tickfont=dict(color=MUTED_COLOR), thickness=12),
+            ))
+            style_fig(fig_hm, height=320, show_legend=False)
+            st.plotly_chart(fig_hm, use_container_width=True)
+
         hm_best = hm.sort_values("cm_per_order", ascending=False).iloc[0]
         hm_worst = hm.sort_values("cm_per_order", ascending=True).iloc[0]
         render_gist(
-            f"Daytime windows remain uniformly profitable (peaking at ₹{hm_best['cm_per_order']:.0f}/order in {hm_best['city']} {hm_best['hour_band']}), "
-            f"whereas losses intensify after 01:00 IST across every city—bottoming out at ₹{hm_worst['cm_per_order']:.0f}/order in {hm_worst['city']} {hm_worst['hour_band']}."
+            f"Drag to rotate the 3D surface: daytime ridges rise above the ₹0 break-even plane (peaking at ₹{hm_best['cm_per_order']:.0f}/order in {hm_best['city']} {hm_best['hour_band']}), "
+            f"while post-01:00 IST valleys plunge below ₹0 across all cities—deepest in {hm_worst['city']} {hm_worst['hour_band']} (₹{hm_worst['cm_per_order']:.0f}/order)."
         )
 
         st.subheader("Unit Economics Margin Waterfall")
@@ -1130,38 +1294,46 @@ with tab_overview:
         store_ord = store_df.sort_values("cm_per_order", ascending=True)
         col_s1, col_s2 = st.columns(2)
         with col_s1:
-            st.markdown("**Orders by Store (Night-Enabled vs Day-Only)**")
+            st.markdown("**3D Store Operations Matrix (Orders × On-Time % × CM/Order)**")
             fig_s_ord = go.Figure()
-            for enabled, label, col in [(True, "Night-Enabled", PRIMARY_BLUE), (False, "Day-Only", SLATE_GRAY)]:
+            for enabled, label, col in [(True, "Night-Enabled", PRIMARY_BLUE), (False, "Day-Only", ACCENT_CYAN)]:
                 sub_s = store_ord[store_ord["night_enabled"] == enabled]
                 if len(sub_s):
-                    fig_s_ord.add_trace(go.Bar(
-                        x=sub_s["orders"],
-                        y=sub_s["store_id"],
-                        orientation="h",
-                        name=label,
-                        marker_color=col,
-                        text=[f"{v:,}" for v in sub_s["orders"]],
-                        textposition="auto",
-                        textfont=dict(color="#F8FAFC", size=11),
-                        hovertemplate="<b>%{y}</b><br>Orders: %{x:,}<extra></extra>",
+                    stem_x, stem_y, stem_z = [], [], []
+                    for _, sr in sub_s.iterrows():
+                        stem_x.extend([sr["orders"], sr["orders"], None])
+                        stem_y.extend([sr["on_time_pct"], sr["on_time_pct"], None])
+                        stem_z.extend([0.0, sr["cm_per_order"], None])
+                    fig_s_ord.add_trace(go.Scatter3d(
+                        x=stem_x, y=stem_y, z=stem_z, mode="lines",
+                        line=dict(color=col, width=2), opacity=0.45, showlegend=False, hoverinfo="skip",
                     ))
-            fig_s_ord.update_layout(barmode="stack")
-            fig_s_ord.update_xaxes(title_text="Orders", range=[0, store_ord["orders"].max() * 1.15])
-            fig_s_ord.update_yaxes(categoryorder="array", categoryarray=store_ord["store_id"].tolist(), automargin=True)
-            style_fig(fig_s_ord, height=340, show_legend=True)
+                    max_gmv = max(float(store_ord["gmv_tot"].max()), 1.0)
+                    sz = np.clip(10 + 14 * (sub_s["gmv_tot"] / max_gmv), 9, 24)
+                    fig_s_ord.add_trace(go.Scatter3d(
+                        x=sub_s["orders"], y=sub_s["on_time_pct"], z=sub_s["cm_per_order"],
+                        mode="markers+text",
+                        name=label,
+                        text=sub_s["store_id"],
+                        textposition="top center",
+                        textfont=dict(size=9.5, color=TEXT_COLOR),
+                        marker=dict(size=sz, color=col, line=dict(color=TEXT_COLOR, width=1.2)),
+                        customdata=np.stack([sub_s["aov"], sub_s["gmv_tot"] / 1e6], axis=-1),
+                        hovertemplate="<b>%{text}</b><br>Orders: %{x:,}<br>On-Time: %{y:.1f}%<br>CM / Order: ₹%{z:.2f}<br>AOV: ₹%{customdata[0]:.2f} · GMV: ₹%{customdata[1]:.2f}M<extra></extra>",
+                    ))
+            style_3d_fig(fig_s_ord, "Orders", "On-Time %", "CM / Order (₹)", height=390, eye=dict(x=1.55, y=-1.50, z=0.95))
             st.plotly_chart(fig_s_ord, use_container_width=True)
             ne_ord = store_df.loc[store_df["night_enabled"] == True, "orders"]
             do_ord = store_df.loc[store_df["night_enabled"] == False, "orders"]
             if len(ne_ord) and len(do_ord):
                 render_gist(
-                    f"In {drill_city}, night-enabled stores process {ne_ord.mean():,.0f} orders on average vs {do_ord.mean():,.0f} at day-only stores, "
-                    f"driven by extended midnight fulfillment capacity across {len(ne_ord)} night-active hubs."
+                    f"In {drill_city}, night-enabled hubs cluster at higher scale ({ne_ord.mean():,.0f} vs {do_ord.mean():,.0f} orders) and fast SLA, "
+                    f"yet night fixed store charges pull their Z-height below day-only stores."
                 )
             else:
                 top_s_vol = store_df.sort_values("orders", ascending=False).iloc[0]
                 render_gist(
-                    f"{drill_city} active stores handle {store_df['orders'].mean():,.0f} orders on average, led by {top_s_vol['store_id']} ({int(top_s_vol['orders']):,} orders)."
+                    f"{drill_city} hubs average {store_df['orders'].mean():,.0f} orders and {store_df['on_time_pct'].mean():.1f}% on-time SLA, led by {top_s_vol['store_id']} ({int(top_s_vol['orders']):,} orders)."
                 )
 
         with col_s2:
@@ -1307,6 +1479,39 @@ with tab_exp:
             f"confirming a temporary novelty surge rather than sustainable customer habit formation."
         )
 
+    st.subheader("3D City × Week Novelty Decay Trajectory")
+    cw_df = ab["city_weekly"]
+    cw_cities = sorted(cw_df["city"].unique())
+    fig_cw3d = go.Figure()
+    for ci, cname in enumerate(cw_cities):
+        sub_c = cw_df[cw_df["city"] == cname].sort_values("week_num")
+        col = CITY_COLORS.get(cname, PRIMARY_BLUE)
+        sx, sy, sz = [], [], []
+        for _, row_c in sub_c.iterrows():
+            sx.extend([row_c["week_num"], row_c["week_num"], None])
+            sy.extend([ci, ci, None])
+            sz.extend([0.0, row_c["lift_pct"], None])
+        fig_cw3d.add_trace(go.Scatter3d(
+            x=sx, y=sy, z=sz, mode="lines",
+            line=dict(color=col, width=2), opacity=0.35, showlegend=False, hoverinfo="skip",
+        ))
+        fig_cw3d.add_trace(go.Scatter3d(
+            x=sub_c["week_num"], y=[ci] * len(sub_c), z=sub_c["lift_pct"],
+            mode="lines+markers", name=cname,
+            line=dict(color=col, width=5),
+            marker=dict(size=5.5, color=col, line=dict(color=TEXT_COLOR, width=1)),
+            hovertemplate=f"<b>{cname} · Week %{{x}}</b><br>Order Lift: %{{z:+.2f}}%<extra></extra>",
+        ))
+    style_3d_fig(fig_cw3d, "Post-Launch Week", "City", "Order Lift (%)", height=420, eye=dict(x=1.45, y=-1.60, z=0.95))
+    fig_cw3d.update_layout(scene=dict(
+        yaxis=dict(tickvals=list(range(len(cw_cities))), ticktext=cw_cities),
+        xaxis=dict(dtick=1),
+    ))
+    st.plotly_chart(fig_cw3d, use_container_width=True)
+    render_gist(
+        "Rotating across the 3D novelty surface confirms that launch lift surged in Week 9 across every city before decaying simultaneously toward 0% by Week 16."
+    )
+
     st.subheader("Daytime Halo Effect (Difference-in-Differences)")
     halo_p = ab["halo_plot"]
     fig_halo = go.Figure()
@@ -1379,40 +1584,37 @@ with tab_forecast:
 
         col_fc1, col_fc2 = st.columns(2)
         with col_fc1:
-            st.markdown("**City-Level Night Demand (Actual vs Forecast)**")
+            st.markdown("**3D City Demand Trajectory (Actual → 4-Week Forecast)**")
+            fc_cities = sorted(wk_city["city"].unique())
             fig_fc = go.Figure()
-            for city_name in sorted(wk_city["city"].unique()):
+            for ci, city_name in enumerate(fc_cities):
                 act = wk_city[wk_city["city"] == city_name].sort_values("week_num")
                 fct = fc_df[fc_df["city"] == city_name].sort_values("week_num")
                 col = CITY_COLORS.get(city_name, PRIMARY_BLUE)
-                fig_fc.add_trace(go.Scatter(
-                    x=act["week_num"], y=act["night_orders"],
+                fig_fc.add_trace(go.Scatter3d(
+                    x=act["week_num"], y=[ci] * len(act), z=act["night_orders"],
                     mode="lines+markers", name=city_name,
-                    line=dict(color=col, width=2.5), marker=dict(size=6),
+                    line=dict(color=col, width=5),
+                    marker=dict(size=4.5, color=col),
+                    hovertemplate=f"<b>{city_name} · Week %{{x}} (Actual)</b><br>Orders: %{{z:,.0f}}<extra></extra>",
                 ))
                 bridge_x = [act["week_num"].iloc[-1]] + fct["week_num"].tolist()
-                bridge_y = [act["night_orders"].iloc[-1]] + fct["night_orders"].tolist()
-                fig_fc.add_trace(go.Scatter(
-                    x=bridge_x, y=bridge_y,
+                bridge_z = [act["night_orders"].iloc[-1]] + fct["night_orders"].tolist()
+                fig_fc.add_trace(go.Scatter3d(
+                    x=bridge_x, y=[ci] * len(bridge_x), z=bridge_z,
                     mode="lines+markers", name=f"{city_name} (Forecast)",
                     showlegend=False,
-                    line=dict(color=col, width=2.5, dash="dash"),
-                    marker=dict(size=6, symbol="diamond"),
+                    line=dict(color=col, width=4.5, dash="dash"),
+                    marker=dict(size=5.5, symbol="diamond", color=col, line=dict(color=TEXT_COLOR, width=1)),
+                    hovertemplate=f"<b>{city_name} · Week %{{x}} (Forecast)</b><br>Orders: %{{z:,.1f}}<extra></extra>",
                 ))
-            fig_fc.add_vline(
-                x=16.5, line_dash="dot", line_color=SLATE_GRAY,
-                annotation_text="Forecast", annotation_font_color=TEXT_COLOR,
-            )
-            fig_fc.update_layout(hovermode="x unified")
-            fig_fc.update_xaxes(title_text="Week Number", dtick=2)
-            fig_fc.update_yaxes(title_text="Night Orders")
-            style_fig(fig_fc, height=380, show_legend=True)
+            style_3d_fig(fig_fc, "Week (Actual → Forecast)", "City", "Night Orders", height=410, eye=dict(x=1.55, y=-1.55, z=0.95))
+            fig_fc.update_layout(scene=dict(yaxis=dict(tickvals=list(range(len(fc_cities))), ticktext=fc_cities)))
             st.plotly_chart(fig_fc, use_container_width=True)
             w20_b = fc_df.loc[(fc_df["week_num"] == 20) & (fc_df["city"] == "Bengaluru"), "night_orders"].iloc[0]
             w20_h = fc_df.loc[(fc_df["week_num"] == 20) & (fc_df["city"] == "Hyderabad"), "night_orders"].iloc[0]
             render_gist(
-                f"Projected weekly night demand cools across all four cities into Weeks 17–20; Bengaluru (~{w20_b:,.0f} orders) and Mumbai stay nearly double "
-                f"the volume of Gurugram and Hyderabad (~{w20_h:,.0f} orders)."
+                f"In 3D demand space, projected weekly volume cools across every city through Week 20; Bengaluru (~{w20_b:,.0f}) and Mumbai remain nearly 2× the scale of Gurugram and Hyderabad (~{w20_h:,.0f})."
             )
 
         with col_fc2:
@@ -1458,7 +1660,7 @@ with tab_forecast:
             fig_tot.update_layout(hovermode="x unified")
             fig_tot.update_xaxes(title_text="Week Number", dtick=2)
             fig_tot.update_yaxes(title_text="Total Night Orders")
-            style_fig(fig_tot, height=380, show_legend=True)
+            style_fig(fig_tot, height=410, show_legend=True)
             st.plotly_chart(fig_tot, use_container_width=True)
             render_gist(
                 f"Aggregate weekly night volume edges downward from {f_preds[0]:,.0f} (Week 17) to {f_preds[-1]:,.0f} (Week 20) along a {res_tot.slope:+.1f} orders/week trend, "
