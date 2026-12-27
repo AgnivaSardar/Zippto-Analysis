@@ -1122,7 +1122,14 @@ with tab_overview:
                 f"Top {'two hubs' if len(donut_df) > 1 else 'hub'} capture {top2_share:.1f}% of net sales."
             )
 
-        st.subheader("Contribution Margin Landscape (City × Hour Band)")
+        hm_hdr_l, hm_hdr_r = st.columns([4.8, 1.2], vertical_alignment="center")
+        with hm_hdr_l:
+            st.subheader("Contribution Margin Landscape (City × Hour Band)")
+        with hm_hdr_r:
+            hm_view = st.segmented_control(
+                "View", ["2D", "3D"], default=chart_mode,
+                label_visibility="collapsed", key=f"hm_view_{chart_mode}",
+            ) or chart_mode
 
         hm = df.groupby(["city", "hour_band"], as_index=False, observed=True).agg(
             orders=("order_id", "count"),
@@ -1137,7 +1144,7 @@ with tab_overview:
         active_bands = [b for b in ALL_BANDS if b in hm["hour_band"].unique()]
         hm_piv = hm.pivot(index="city", columns="hour_band", values="cm_per_order").reindex(columns=active_bands)
 
-        if chart_mode == "3D":
+        if hm_view == "3D":
             fig_3d = go.Figure()
             x_idx = np.arange(len(hm_piv.columns))
             y_idx = np.arange(len(hm_piv.index))
@@ -1293,8 +1300,15 @@ with tab_overview:
         store_ord = store_df.sort_values("cm_per_order", ascending=True)
         col_s1, col_s2 = st.columns(2)
         with col_s1:
-            if chart_mode == "3D":
-                st.markdown("**Store Operations Matrix (Orders × On-Time % × CM/Order)**")
+            s1_l, s1_r = st.columns([4.0, 1.3], vertical_alignment="center")
+            with s1_r:
+                store_view = st.segmented_control(
+                    "View", ["2D", "3D"], default=chart_mode,
+                    label_visibility="collapsed", key=f"store_view_{chart_mode}",
+                ) or chart_mode
+            if store_view == "3D":
+                with s1_l:
+                    st.markdown("**Store Operations Matrix (Orders × On-Time % × CM/Order)**")
                 fig_s_ord = go.Figure()
                 for enabled, label, col in [(True, "Night-Enabled", PRIMARY_BLUE), (False, "Day-Only", ACCENT_CYAN)]:
                     sub_s = store_ord[store_ord["night_enabled"] == enabled]
@@ -1323,7 +1337,8 @@ with tab_overview:
                         ))
                 style_3d_fig(fig_s_ord, "Orders", "On-Time %", "CM / Order (₹)", height=390, eye=dict(x=1.55, y=-1.50, z=0.95))
             else:
-                st.markdown("**Orders by Store (Night-Enabled vs Day-Only)**")
+                with s1_l:
+                    st.markdown("**Orders by Store (Night-Enabled vs Day-Only)**")
                 fig_s_ord = go.Figure()
                 for enabled, label, col in [(True, "Night-Enabled", PRIMARY_BLUE), (False, "Day-Only", SLATE_GRAY)]:
                     sub_s = store_ord[store_ord["night_enabled"] == enabled]
@@ -1500,10 +1515,17 @@ with tab_exp:
             f"confirming a temporary novelty surge rather than sustainable customer habit formation."
         )
 
-    st.subheader("City-Level Novelty Decay Trajectory")
+    cw_hdr_l, cw_hdr_r = st.columns([4.8, 1.2], vertical_alignment="center")
+    with cw_hdr_l:
+        st.subheader("City-Level Novelty Decay Trajectory")
+    with cw_hdr_r:
+        cw_view = st.segmented_control(
+            "View", ["2D", "3D"], default=chart_mode,
+            label_visibility="collapsed", key=f"cw_view_{chart_mode}",
+        ) or chart_mode
     cw_df = ab["city_weekly"]
     cw_cities = sorted(cw_df["city"].unique())
-    if chart_mode == "3D":
+    if cw_view == "3D":
         fig_cw = go.Figure()
         for ci, cname in enumerate(cw_cities):
             sub_c = cw_df[cw_df["city"] == cname].sort_values("week_num")
@@ -1623,10 +1645,17 @@ with tab_forecast:
 
         col_fc1, col_fc2 = st.columns(2)
         with col_fc1:
-            st.markdown("**City-Level Night Demand (Actual vs Forecast)**")
+            fc1_l, fc1_r = st.columns([4.0, 1.3], vertical_alignment="center")
+            with fc1_l:
+                st.markdown("**City-Level Night Demand (Actual vs Forecast)**")
+            with fc1_r:
+                fc_view = st.segmented_control(
+                    "View", ["2D", "3D"], default=chart_mode,
+                    label_visibility="collapsed", key=f"fc_view_{chart_mode}",
+                ) or chart_mode
             fc_cities = sorted(wk_city["city"].unique())
             fig_fc = go.Figure()
-            if chart_mode == "3D":
+            if fc_view == "3D":
                 for ci, city_name in enumerate(fc_cities):
                     act = wk_city[wk_city["city"] == city_name].sort_values("week_num")
                     fct = fc_df[fc_df["city"] == city_name].sort_values("week_num")
