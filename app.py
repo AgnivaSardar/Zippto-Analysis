@@ -1300,7 +1300,7 @@ with tab_overview:
         store_ord = store_df.sort_values("cm_per_order", ascending=True)
         col_s1, col_s2 = st.columns(2)
         with col_s1:
-            s1_l, s1_r = st.columns([4.0, 1.3], vertical_alignment="center")
+            s1_l, s1_r = st.columns([2.5, 1.3], vertical_alignment="center")
             with s1_r:
                 store_view = st.segmented_control(
                     "View", ["2D", "3D"], default=chart_mode,
@@ -1645,7 +1645,7 @@ with tab_forecast:
 
         col_fc1, col_fc2 = st.columns(2)
         with col_fc1:
-            fc1_l, fc1_r = st.columns([4.0, 1.3], vertical_alignment="center")
+            fc1_l, fc1_r = st.columns([2.5, 1.3], vertical_alignment="center")
             with fc1_l:
                 st.markdown("**City-Level Night Demand (Actual vs Forecast)**")
             with fc1_r:
